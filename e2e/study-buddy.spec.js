@@ -1,20 +1,17 @@
 // AI study buddy: upload notes, ask a question, get an answer with sources, get a quiz.
 // Needs MongoDB and an S3-compatible store (CI); the AI model is e2e/mock-llm.js.
 const { expect, test } = require("@playwright/test");
-const AWS = require("aws-sdk");
+const { CreateBucketCommand } = require("@aws-sdk/client-s3");
 const { readFile } = require("node:fs/promises");
-const { needsDb, seedUser, signIn, withDb } = require("./helpers");
+const { createTestS3Client, needsDb, seedUser, signIn, withDb } = require("./helpers");
 
 test.skip(needsDb || !process.env.AWS_S3_ENDPOINT, "needs MongoDB and an S3 endpoint");
 
 const student = { userid: "e2e_study", firstname: "Stu", lastname: "Dee", email: "e2e_study@terpmail.umd.edu" };
 
 test.beforeAll(async () => {
-    const s3 = new AWS.S3({
-        endpoint: process.env.AWS_S3_ENDPOINT, s3ForcePathStyle: true, signatureVersion: "v4",
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY, region: "us-east-1",
-    });
-    await s3.createBucket({ Bucket: process.env.AWS_S3_BUCKET || "terpnotes-e2e" }).promise().catch(() => {});
+    const s3 = createTestS3Client();
+    await s3.send(new CreateBucketCommand({ Bucket: process.env.AWS_S3_BUCKET || "terpnotes-e2e" })).catch(() => {});
     await withDb(async (db) => {
         await db.collection("files").deleteMany({ uploadedBy: student.userid });
         await db.collection("noteTexts").deleteMany({ classCode: "CMSC132" });

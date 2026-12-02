@@ -1,8 +1,8 @@
 // Confidential-information scanner: high-risk uploads are held for admin review.
 // Needs MongoDB and an S3-compatible store (CI runs S3Mock).
 const { expect, test } = require("@playwright/test");
-const AWS = require("aws-sdk");
-const { needsDb, seedUser, signIn, withDb } = require("./helpers");
+const { CreateBucketCommand } = require("@aws-sdk/client-s3");
+const { createTestS3Client, needsDb, seedUser, signIn, withDb } = require("./helpers");
 
 test.skip(needsDb || !process.env.AWS_S3_ENDPOINT, "needs MongoDB and an S3 endpoint");
 
@@ -11,11 +11,8 @@ const classmate = { userid: "e2e_conf_mate", firstname: "Cam", lastname: "Mate",
 const admin = { userid: "e2e_conf_admin", firstname: "Ada", lastname: "Admin", email: "e2e_conf_admin@terpmail.umd.edu", role: "admin" };
 
 test.beforeAll(async () => {
-    const s3 = new AWS.S3({
-        endpoint: process.env.AWS_S3_ENDPOINT, s3ForcePathStyle: true, signatureVersion: "v4",
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY, region: "us-east-1",
-    });
-    await s3.createBucket({ Bucket: process.env.AWS_S3_BUCKET || "terpnotes-e2e" }).promise().catch(() => {});
+    const s3 = createTestS3Client();
+    await s3.send(new CreateBucketCommand({ Bucket: process.env.AWS_S3_BUCKET || "terpnotes-e2e" })).catch(() => {});
     await withDb((db) => db.collection("files").deleteMany({ uploadedBy: uploader.userid }));
 });
 

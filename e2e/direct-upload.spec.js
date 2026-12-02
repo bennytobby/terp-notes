@@ -3,25 +3,18 @@
 // page links to the study buddy, and that imports are held to the upload form's class details.
 // Needs MongoDB and an S3-compatible store (CI runs S3Mock and sets AWS_S3_ENDPOINT).
 const { expect, test } = require("@playwright/test");
-const AWS = require("aws-sdk");
+const { CreateBucketCommand } = require("@aws-sdk/client-s3");
 const crypto = require("node:crypto");
-const { needsDb, seedUser, signIn, withDb } = require("./helpers");
+const { createTestS3Client, needsDb, seedUser, signIn, withDb } = require("./helpers");
 
 test.skip(needsDb || !process.env.AWS_S3_ENDPOINT, "needs MongoDB and an S3 endpoint");
 
-const s3 = new AWS.S3({
-    endpoint: process.env.AWS_S3_ENDPOINT,
-    s3ForcePathStyle: true,
-    signatureVersion: "v4",
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-    region: "us-east-1",
-});
+const s3 = createTestS3Client();
 const bucket = process.env.AWS_S3_BUCKET || "terpnotes-e2e";
 const user = { userid: "e2e_direct", firstname: "Dee", lastname: "Rect", email: "e2e_direct@terpmail.umd.edu" };
 
 test.beforeAll(async () => {
-    await s3.createBucket({ Bucket: bucket }).promise().catch(() => {});
+    await s3.send(new CreateBucketCommand({ Bucket: bucket })).catch(() => {});
     await withDb(async (db) => {
         await db.collection("files").deleteMany({ uploadedBy: user.userid });
         await db.collection("noteTexts").deleteMany({ classCode: "CMSC216" });
@@ -31,12 +24,25 @@ test.beforeAll(async () => {
 /** What the dashboard does: the browser PUTs the file to S3, then confirms it. */
 async function directUpload(page, name, text, type = "text/plain") {
     const body = Buffer.isBuffer(text) ? text : Buffer.from(text);
-    const s3Key = `${Date.now()}_e2e_${name}`;
-    await s3.putObject({ Bucket: bucket, Key: s3Key, Body: body, ContentType: type }).promise();
+    const signed = await page.request.post("/api/get-upload-url", {
+        data: { filename: name, filetype: type, filesize: body.length },
+    });
+    expect(signed.ok()).toBe(true);
+    const { uploadUrl, s3Key, s3Url } = await signed.json();
+    expect(s3Key).toMatch(/^\d+_[a-z0-9]*_/);
+    expect(s3Key.endsWith(`_${name}`)).toBe(true);
+    const url = new URL(uploadUrl);
+    expect(decodeURIComponent(url.pathname)).toBe(`/${bucket}/${s3Key}`);
+    expect(url.searchParams.get("X-Amz-Expires")).toBe("300");
+    expect(url.searchParams.get("x-amz-acl")).toBe("private");
+    expect(url.searchParams.get("X-Amz-SignedHeaders").split(";")).toContain("content-type");
+    expect(s3Url).toBe(`https://${bucket}.s3.us-east-1.amazonaws.com/${s3Key}`);
+    const put = await page.request.put(uploadUrl, { data: body, headers: { "Content-Type": type } });
+    expect(put.ok()).toBe(true);
     const res = await page.request.post("/api/confirm-upload", {
         data: {
             s3Key,
-            s3Url: `${process.env.AWS_S3_ENDPOINT}/${bucket}/${s3Key}`,
+            s3Url,
             filename: name,
             filetype: type,
             filesize: body.length,
@@ -57,12 +63,18 @@ test("a direct upload is indexed for the study buddy, scanned and tagged with th
     const password = await seedUser(user);
     await signIn(page, user.userid, password);
 
-    const result = await directUpload(page, "pointers.txt", `Pointers ${Date.now()}\nA pointer stores a memory address. Dereferencing reads the value at that address.`);
+    const content = `Pointers ${Date.now()}\nA pointer stores a memory address. Dereferencing reads the value at that address.`;
+    const result = await directUpload(page, "pointers.txt", content);
     expect(result.success).toBe(true);
     expect(result.held).toBe(false);
 
     const file = await withDb((db) => db.collection("files").findOne({ uploadedBy: user.userid, originalName: "pointers.txt" }));
     expect(file.school).toBe("umd");
+    expect(file.s3Url).toBe(`https://${bucket}.s3.us-east-1.amazonaws.com/${file.filename}`);
+    const downloaded = await page.request.get(`/download/${encodeURIComponent(file.filename)}`);
+    expect(downloaded.status()).toBe(200);
+    expect(downloaded.headers()["content-type"]).toMatch(/^text\/plain/);
+    expect(await downloaded.text()).toBe(content);
     expect(file.confidentialScan.status).toBe("clean");
     const indexed = await withDb((db) => db.collection("noteTexts").findOne({ fileId: String(file._id) }));
     expect(indexed.chunks.join(" ")).toContain("memory address");
