@@ -1,4 +1,5 @@
 // Shared test helpers. Tests that use these need a local MongoDB (CI provides one).
+const { S3Client } = require("@aws-sdk/client-s3");
 const bcrypt = require("bcrypt");
 const { MongoClient } = require("mongodb");
 
@@ -45,4 +46,16 @@ async function signIn(page, userid, password) {
 
 const needsDb = !mongoUrl || Boolean(process.env.BASE_URL);
 
-module.exports = { withDb, seedUser, signIn, needsDb, DB, localMongoUrl };
+function createTestS3Client() {
+    return new S3Client({
+        endpoint: process.env.AWS_S3_ENDPOINT,
+        forcePathStyle: true,
+        region: "us-east-1",
+        credentials: {
+            accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+            secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+        },
+    });
+}
+
+module.exports = { createTestS3Client, withDb, seedUser, signIn, needsDb, DB, localMongoUrl };

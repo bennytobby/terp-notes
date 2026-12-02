@@ -1,25 +1,18 @@
 // Uploading a note: stored in S3, recorded in MongoDB, reported as a success, queued for scanning.
 // Needs MongoDB and an S3-compatible store (CI runs S3Mock and sets AWS_S3_ENDPOINT).
 const { expect, test } = require("@playwright/test");
-const AWS = require("aws-sdk");
-const { needsDb, seedUser, signIn, withDb } = require("./helpers");
+const { CreateBucketCommand, GetObjectCommand } = require("@aws-sdk/client-s3");
+const { createTestS3Client, needsDb, seedUser, signIn, withDb } = require("./helpers");
 
 test.skip(needsDb || !process.env.AWS_S3_ENDPOINT, "needs MongoDB and an S3 endpoint");
 
-const s3 = new AWS.S3({
-    endpoint: process.env.AWS_S3_ENDPOINT,
-    s3ForcePathStyle: true,
-    signatureVersion: "v4",
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-    region: "us-east-1",
-});
+const s3 = createTestS3Client();
 const bucket = process.env.AWS_S3_BUCKET || "terpnotes-e2e";
 const user = { userid: "e2e_uploader", firstname: "Up", lastname: "Loader", email: "e2e_uploader@terpmail.umd.edu" };
 
 test.beforeAll(async () => {
-    await s3.createBucket({ Bucket: bucket }).promise().catch((e) => {
-        if (e.code !== "BucketAlreadyOwnedByYou" && e.code !== "BucketAlreadyExists") throw e;
+    await s3.send(new CreateBucketCommand({ Bucket: bucket })).catch((e) => {
+        if (e.name !== "BucketAlreadyOwnedByYou" && e.name !== "BucketAlreadyExists") throw e;
     });
     await withDb((db) => db.collection("files").deleteMany({ uploadedBy: user.userid }));
 });
@@ -46,8 +39,15 @@ test("a student uploads a note and it is stored, recorded and reported as a succ
 
     const file = await withDb((db) => db.collection("files").findOne({ uploadedBy: user.userid }));
     expect(file).toMatchObject({ originalName: "week1.txt", classCode: "CMSC131", professor: "Test Professor" });
-    const object = await s3.getObject({ Bucket: bucket, Key: file.filename }).promise();
-    expect(object.Body.toString()).toBe(content);
+    const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: file.filename }));
+    expect(await object.Body.transformToString()).toBe(content);
+    expect(object.ContentType).toBe("text/plain");
+    expect(file.s3Url).toBe(`${process.env.AWS_S3_ENDPOINT}/${bucket}/${encodeURIComponent(file.filename)}`);
+
+    const downloaded = await page.request.get(`/download/${encodeURIComponent(file.filename)}?force=download`);
+    expect(downloaded.status()).toBe(200);
+    expect(downloaded.headers()["content-disposition"]).toBe('attachment; filename="week1.txt"');
+    expect(await downloaded.text()).toBe(content);
 
     // The upload shows on the dashboard.
     await page.goto("/dashboard");

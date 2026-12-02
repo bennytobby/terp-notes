@@ -53,20 +53,34 @@ function ensureConnection() {
 }
 
 /* AWS Connection */
-const AWS = require('aws-sdk');
-if (process.env.NODE_ENV !== 'production') {
-    process.removeAllListeners('warning');
-}
-const s3 = new AWS.S3({
-    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+const { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } = require('@aws-sdk/client-s3');
+const { Upload } = require('@aws-sdk/lib-storage');
+const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
+const s3 = new S3Client({
+    credentials: {
+        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
+    },
     region: process.env.AWS_REGION,
-    // Optional S3-compatible endpoint (e.g. S3Mock in CI). Unset in production.
+    // Keep the v2 hostname for managed-upload Locations in us-east-1.
+    useGlobalEndpoint: !process.env.AWS_S3_ENDPOINT &&
+        process.env.AWS_REGION === 'us-east-1' &&
+        process.env.AWS_S3_US_EAST_1_REGIONAL_ENDPOINT !== 'regional',
+    // A browser uploads the body after the PUT URL is signed.
+    requestChecksumCalculation: 'WHEN_REQUIRED',
     ...(process.env.AWS_S3_ENDPOINT
-        ? { endpoint: process.env.AWS_S3_ENDPOINT, s3ForcePathStyle: true, signatureVersion: 'v4' }
+        ? { endpoint: process.env.AWS_S3_ENDPOINT, forcePathStyle: true }
         : {})
 });
 const AWS_BUCKET = process.env.AWS_S3_BUCKET;
+
+async function getS3Object(params) {
+    const object = await s3.send(new GetObjectCommand(params));
+    // Existing consumers need a Buffer for scanning, indexing, and downloads.
+    object.Body = Buffer.from(await object.Body.transformToByteArray());
+    return object;
+}
+
 
 /* VirusTotal Configuration */
 const { scanUpload: scanForConfidentialInfo, extractText, readText, scanText: scanConfidentialText } = require('./utils/confidential-scanner');
@@ -549,7 +563,7 @@ app.get('/api/cron/scan-pending-files', async (req, res) => {
         for (const file of pendingFiles) {
             try {
                 const s3Key = file.filename;
-                const s3Data = await s3.getObject({ Bucket: AWS_BUCKET, Key: s3Key }).promise();
+                const s3Data = await getS3Object({ Bucket: AWS_BUCKET, Key: s3Key });
 
                 // Don't await - let it run in background
                 scanFileWithVirusTotal(file._id, s3Data.Body, file.originalName).catch(err => {
@@ -1331,7 +1345,7 @@ async function downloadFileFromS3(filename) {
             Key: filename
         };
 
-        const data = await s3.getObject(params).promise();
+        const data = await getS3Object(params);
         return data.Body;
     } catch (error) {
         console.error(`Failed to download file from S3: ${filename}`, error);
@@ -1481,10 +1495,10 @@ async function retryStuckScans() {
             for (const file of stuckFiles) {
                 // Re-download file from S3 and scan
                 try {
-                    const s3Data = await s3.getObject({
+                    const s3Data = await getS3Object({
                         Bucket: AWS_BUCKET,
                         Key: file.filename
-                    }).promise();
+                    });
 
                     scanFileWithVirusTotal(file._id, s3Data.Body, file.originalName).catch(err => {
                         console.error('Retry scan error:', err);
@@ -1655,7 +1669,7 @@ async function scanFileWithVirusTotal(fileId, fileBuffer, filename) {
                     if (fileDoc) {
                         // Delete from S3
                         try {
-                            await s3.deleteObject({ Bucket: AWS_BUCKET, Key: fileDoc.filename }).promise();
+                            await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: fileDoc.filename }));
                             console.log(`Deleted infected file from S3: ${filename}`);
                         } catch (s3Error) {
                             console.error('Error deleting infected file from S3:', s3Error);
@@ -2147,7 +2161,7 @@ app.get('/api/umd/majors', async (req, res) => {
 });
 
 // Generate presigned URL for direct S3 upload
-app.post('/api/get-upload-url', async (req, res) => {
+app.post('/api/get-upload-url', async (req, res, next) => {
     if (!req.session.user) {
         return res.status(401).json({ error: 'Not authenticated' });
     }
@@ -2169,20 +2183,26 @@ app.post('/api/get-upload-url', async (req, res) => {
     // Generate unique S3 key
     const s3Key = `${Date.now()}_${Math.random().toString(36).substring(7)}_${filename}`;
 
-    // Generate presigned URL (expires in 5 minutes)
-    const presignedUrl = s3.getSignedUrl('putObject', {
-        Bucket: AWS_BUCKET,
-        Key: s3Key,
-        ContentType: filetype,
-        Expires: 300, // 5 minutes
-        ACL: 'private'
-    });
+    try {
+        const command = new PutObjectCommand({
+            Bucket: AWS_BUCKET,
+            Key: s3Key,
+            ContentType: filetype,
+            ACL: 'private'
+        });
+        const uploadUrl = await getSignedUrl(s3, command, {
+            expiresIn: 300,
+            signableHeaders: new Set(['content-type'])
+        });
 
-    res.json({
-        uploadUrl: presignedUrl,
-        s3Key: s3Key,
-        s3Url: `https://${AWS_BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${s3Key}`
-    });
+        res.json({
+            uploadUrl,
+            s3Key,
+            s3Url: `https://${AWS_BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${s3Key}`
+        });
+    } catch (error) {
+        next(error);
+    }
 });
 
 // Confirm upload and save metadata after direct S3 upload
@@ -2255,7 +2275,7 @@ app.post('/api/confirm-upload', async (req, res) => {
 
         if (existingFile) {
             // Delete newly uploaded file from S3 (it's a contextual duplicate)
-            await s3.deleteObject({ Bucket: AWS_BUCKET, Key: s3Key }).promise();
+            await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: s3Key }));
 
             return res.json({
                 success: true,
@@ -2293,7 +2313,7 @@ app.post('/api/confirm-upload', async (req, res) => {
         let buffer = null;
         if (!(reuse && reuse.confidentialScan && reuse.confidentialScan.status !== 'pending')) {
             try {
-                buffer = (await s3.getObject({ Bucket: AWS_BUCKET, Key: s3Key }).promise()).Body;
+                buffer = (await getS3Object({ Bucket: AWS_BUCKET, Key: s3Key })).Body;
             } catch (readErr) {
                 console.error('Confirm upload: could not read file back for scanning:', readErr.message);
             }
@@ -2347,7 +2367,7 @@ app.post('/api/confirm-upload', async (req, res) => {
         // Delete the newly uploaded S3 file if we're reusing an existing one
         if (shouldDeleteNewS3File) {
             try {
-                await s3.deleteObject({ Bucket: AWS_BUCKET, Key: s3Key }).promise();
+                await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: s3Key }));
             } catch (s3DeleteError) {
                 console.error(`Error deleting duplicate S3 file ${s3Key}:`, s3DeleteError);
             }
@@ -2355,7 +2375,7 @@ app.post('/api/confirm-upload', async (req, res) => {
 
         // Trigger background virus scan only for new files (not reused ones)
         if (VIRUSTOTAL_ENABLED && !existingFileDifferentContext) {
-            (buffer ? Promise.resolve({ Body: buffer }) : s3.getObject({ Bucket: AWS_BUCKET, Key: finalS3Key }).promise())
+            (buffer ? Promise.resolve({ Body: buffer }) : getS3Object({ Bucket: AWS_BUCKET, Key: finalS3Key }))
                 .then(s3Data => {
                     scanFileWithVirusTotal(insertResult.insertedId, s3Data.Body, filename).catch(err => {
                         console.error('Background virus scan error:', err);
@@ -2518,9 +2538,9 @@ app.get('/api/admin/check-missing-files', async (req, res) => {
         for (const file of files) {
             try {
                 // Try to get file from S3
-                await s3.getObject({ Bucket: AWS_BUCKET, Key: file.filename }).promise();
+                await getS3Object({ Bucket: AWS_BUCKET, Key: file.filename });
             } catch (s3Error) {
-                if (s3Error.code === 'NoSuchKey') {
+                if (s3Error.name === 'NoSuchKey') {
                     missingFiles.push({
                         filename: file.filename,
                         originalName: file.originalName,
@@ -3564,7 +3584,7 @@ app.post("/api/bulk-delete", apiLimiter, async (req, res) => {
 
                 // Delete from S3 if not deduplicated
                 if (duplicateFiles === 1) {
-                    await s3.deleteObject({ Bucket: AWS_BUCKET, Key: file.filename }).promise();
+                    await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: file.filename }));
                     console.log(`Deleted file from S3: ${file.filename}`);
                 } else {
                     console.log(`File is deduplicated (${duplicateFiles} instances), keeping S3 file: ${file.filename}`);
@@ -3726,7 +3746,7 @@ app.get("/download/:filename", async (req, res) => {
         // Try to get file from S3
         let data;
         try {
-            data = await s3.getObject(params).promise();
+            data = await getS3Object(params);
         } catch (s3Error) {
             console.error(`S3 file not found: ${filename}`, s3Error);
 
@@ -3882,7 +3902,7 @@ app.post("/bulk-download", async (req, res) => {
                 });
 
                 const s3Params = { Bucket: AWS_BUCKET, Key: fileDoc.filename };
-                const s3Data = await s3.getObject(s3Params).promise();
+                const s3Data = await getS3Object(s3Params);
 
                 // Use original filename if available, otherwise use stored filename
                 const displayName = fileDoc.originalName || fileDoc.filename;
@@ -4277,7 +4297,7 @@ app.post("/upload", uploadLimiter, upload.array("documents", 50), async (req, re
                         ContentType: file.mimetype
                     };
 
-                    const s3Result = await s3.upload(s3Params).promise();
+                    const s3Result = await new Upload({ client: s3, params: s3Params }).done();
                     s3Url = s3Result.Location;
                 }
 
@@ -4815,7 +4835,7 @@ app.post('/api/admin/study-index', apiLimiter, async (req, res) => {
                 let text = twin && !needsScan ? twin.chunks.join('\n\n') : null;
                 let reason = null;
                 if (text === null) {
-                    const obj = await s3.getObject({ Bucket: AWS_BUCKET, Key: f.filename }).promise();
+                    const obj = await getS3Object({ Bucket: AWS_BUCKET, Key: f.filename });
                     ({ text, reason } = await readText(obj.Body, f.mimetype, f.originalName));
                 }
                 if (needsScan) {
@@ -5038,7 +5058,7 @@ app.post('/api/staff/:classCode/flagged', apiLimiter, async (req, res) => {
             await files.deleteMany({ fileHash, ...ctx.scope });
             if ((await files.countDocuments({ fileHash })) === 0) {
                 for (const key of new Set(docs.map(d => d.filename))) {
-                    await s3.deleteObject({ Bucket: AWS_BUCKET, Key: key }).promise().catch(e => console.error('S3 delete failed:', e.message));
+                    await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: key })).catch(e => console.error('S3 delete failed:', e.message));
                 }
             }
         }
@@ -5066,7 +5086,7 @@ app.post('/api/staff/:classCode/files/delete', apiLimiter, async (req, res) => {
         if (!doc) return res.status(404).json({ error: 'File not found in this course' });
         await files.deleteOne({ _id: fileId });
         if ((await files.countDocuments({ fileHash: doc.fileHash })) === 0) {
-            await s3.deleteObject({ Bucket: AWS_BUCKET, Key: doc.filename }).promise().catch(e => console.error('S3 delete failed:', e.message));
+            await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: doc.filename })).catch(e => console.error('S3 delete failed:', e.message));
         }
         await logAccountHistory(req.session.user.userid, 'STAFF_DELETE_FILE',
             `Deleted ${doc.originalName} from ${ctx.classCode} (as ${ctx.role})`, null, { classCode: ctx.classCode, uploadedBy: doc.uploadedBy });
@@ -5106,7 +5126,7 @@ app.post('/api/admin/confidential-review', apiLimiter, async (req, res) => {
             );
         } else {
             for (const key of new Set(docs.map(d => d.filename))) {
-                await s3.deleteObject({ Bucket: AWS_BUCKET, Key: key }).promise()
+                await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: key }))
                     .catch(err => console.error('S3 delete failed for flagged file:', err.message));
             }
             await files.deleteMany({ fileHash });
@@ -5163,7 +5183,7 @@ app.post('/api/resolve-report', apiLimiter, async (req, res) => {
 
                 // Delete from S3 only if this is the last instance of this file
                 if (duplicateFiles === 1) {
-                    await s3.deleteObject({ Bucket: AWS_BUCKET, Key: report.filename }).promise();
+                    await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: report.filename }));
                     console.log(`Admin deleted file from S3: ${report.filename}`);
                 } else {
                     console.log(`File is deduplicated (${duplicateFiles} instances), keeping S3 file`);
@@ -5820,10 +5840,10 @@ app.post('/api/delete-user', async (req, res) => {
 
         for (const file of userFiles) {
             try {
-                await s3.deleteObject({
+                await s3.send(new DeleteObjectCommand({
                     Bucket: AWS_BUCKET,
                     Key: file.filename
-                }).promise();
+                }));
             } catch (s3Error) {
                 console.error('Error deleting file from S3:', s3Error);
             }
@@ -6327,12 +6347,10 @@ async function persistImportedNotes(user, files, options = {}) {
             } else {
                 s3Key = `${Date.now()}_${Math.random().toString(36).substring(7)}_${originalName}`;
                 const contentType = mimetype;
-                const s3Result = await s3.upload({
-                    Bucket: AWS_BUCKET,
-                    Key: s3Key,
-                    Body: buffer,
-                    ContentType: contentType
-                }).promise();
+                const s3Result = await new Upload({
+                    client: s3,
+                    params: { Bucket: AWS_BUCKET, Key: s3Key, Body: buffer, ContentType: contentType }
+                }).done();
                 s3Url = s3Result.Location;
             }
 
@@ -6758,7 +6776,7 @@ function registerIntegrationRoutes() {
                 return res.status(404).json({ error: 'File not found' });
             }
 
-            const s3Object = await s3.getObject({ Bucket: AWS_BUCKET, Key: fileDoc.filename }).promise();
+            const s3Object = await getS3Object({ Bucket: AWS_BUCKET, Key: fileDoc.filename });
             const fileData = {
                 filename: fileDoc.originalName,
                 originalName: fileDoc.originalName,
