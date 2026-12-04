@@ -4756,7 +4756,10 @@ app.post('/api/study/ask', studyLimiter, async (req, res) => {
         });
         res.json(result);
     } catch (err) {
-        console.error('Study buddy error:', err.message);
+        console.error(`Study buddy error (mode=${mode}, course=${classCode || '-'}):`, err.message);
+        if (err.rateLimited) {
+            return res.status(429).json({ error: 'The study buddy is busy right now. Wait about a minute, then try again.' });
+        }
         res.status(502).json({ error: 'The study buddy is having trouble right now. Try again in a minute.' });
     }
 });

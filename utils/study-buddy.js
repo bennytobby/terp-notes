@@ -88,7 +88,67 @@ function aiConfig(env = process.env) {
         apiKey: env.AI_API_KEY || "",
         model: env.AI_MODEL,
         dailyLimit: Math.max(1, Number(env.AI_DAILY_LIMIT) || 25),
+        tokenBudget: Math.max(2000, Number(env.AI_TOKEN_BUDGET) || DEFAULT_TOKEN_BUDGET),
     };
+}
+
+/**
+ * Most tokens one request may ask for: prompt plus the reply ceiling. Groq counts both against
+ * a per-minute token limit (8K for qwen/qwen3.8-27b) and refuses a single request above it, so
+ * a cheat sheet or exam built from a dozen code-heavy passages could never go through.
+ */
+const DEFAULT_TOKEN_BUDGET = 7000;
+
+/** A deliberately high token guess (code and symbols run about 3 characters per token). */
+function estimateTokens(messages) {
+    return messages.reduce((n, m) => n + 4 + Math.ceil(String(m.content || "").length / 3), 0);
+}
+
+/** Drops the lowest-priority passages until the prompt plus the reply ceiling fits `budget`. */
+function fitPassages({ passages, budget, maxTokens, build }) {
+    const kept = passages.slice();
+    while (kept.length > 1 && estimateTokens(build(kept)) + maxTokens > budget) kept.pop();
+    return kept;
+}
+
+class ModelError extends Error {
+    constructor(message, { status, tooLarge = false, rateLimited = false, limit, retryAfter } = {}) {
+        super(message);
+        this.name = "ModelError";
+        this.status = status;
+        this.tooLarge = tooLarge;
+        this.rateLimited = rateLimited;
+        this.limit = limit;
+        this.retryAfter = retryAfter;
+    }
+}
+
+/** Reads an OpenAI-compatible error response into a ModelError the caller can act on. */
+async function modelError(res) {
+    let detail = "";
+    try {
+        const raw = await res.text();
+        try {
+            detail = JSON.parse(raw)?.error?.message || raw;
+        } catch {
+            detail = raw;
+        }
+    } catch {
+        detail = "";
+    }
+    detail = String(detail).replace(/\s+/g, " ").trim().slice(0, 300);
+    // Groq: "Request too large ... on tokens per minute (TPM): Limit 8000, Requested 9214, ..."
+    const sizes = detail.match(/Limit (\d+), Requested (\d+)/i);
+    const limit = sizes ? Number(sizes[1]) : undefined;
+    const tooLarge = res.status === 413 || (sizes ? Number(sizes[2]) > limit : false) || /request too large/i.test(detail);
+    const retryAfter = Number(res.headers?.get?.("retry-after"));
+    return new ModelError(`AI request failed (${res.status})${detail ? `: ${detail}` : ""}`, {
+        status: res.status,
+        tooLarge,
+        rateLimited: res.status === 429 && !tooLarge,
+        limit,
+        retryAfter: Number.isFinite(retryAfter) ? retryAfter : undefined,
+    });
 }
 
 /**
@@ -166,7 +226,7 @@ function buildMessages({ question, passages, classCode, mode, history }) {
     ];
 }
 
-async function callModel(config, messages, fetchImpl = globalThis.fetch, { maxTokens = 900 } = {}) {
+async function callModel(config, messages, fetchImpl = globalThis.fetch, { maxTokens = 900, timeoutMs = 50_000 } = {}) {
     const groqQwen = config.baseUrl === "https://api.groq.com/openai/v1" && config.model === "qwen/qwen3.8-27b";
     const res = await fetchImpl(`${config.baseUrl}/chat/completions`, {
         method: "POST",
@@ -176,11 +236,9 @@ async function callModel(config, messages, fetchImpl = globalThis.fetch, { maxTo
         },
         body: JSON.stringify({ model: config.model, messages, temperature: 0.3, ...(groqQwen ? { reasoning_effort: "none", max_completion_tokens: maxTokens } : { max_tokens: maxTokens }) }),
         // Under the 60-second limit the hosting platform gives one request.
-        signal: AbortSignal.timeout ? AbortSignal.timeout(50_000) : undefined,
+        signal: AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
     });
-    if (!res.ok) {
-        throw new Error(`AI request failed (${res.status})`);
-    }
+    if (!res.ok) throw await modelError(res);
     const data = await res.json();
     const choice = data?.choices?.[0];
     if (choice?.finish_reason === "length") throw new Error("AI response ended before it was complete");
@@ -300,7 +358,7 @@ async function takeDailyQuota(db, userid, limit) {
  * summary) from a course's notes, or from just the files in `filenames`.
  * Returns { mode: "ai" | "search", kind, answer, sources: [{ n, originalName, filename, snippet }], notice? }
  */
-async function answer({ db, filesCollection, classCode, question, mode = "ask", filenames, history, userid, school = "umd", config, fetchImpl }) {
+async function answer({ db, filesCollection, classCode, question, mode = "ask", filenames, history, userid, school = "umd", config, fetchImpl, sleep = defaultSleep }) {
     const kind = modeOf(mode);
     const passages = await coursePassages(db, filesCollection, classCode, school, { filenames });
     const scopeName = Array.isArray(filenames) && filenames.length ? "the files you picked" : classCode;
@@ -345,9 +403,32 @@ async function answer({ db, filesCollection, classCode, question, mode = "ask", 
             notice: "daily_limit",
         };
     }
-    const text = await callModel(config, buildMessages({ question, passages: top, classCode, mode: kind, history }), fetchImpl, {
-        maxTokens: MODES[kind].maxTokens,
-    });
+    const maxTokens = MODES[kind].maxTokens;
+    const build = (list) => buildMessages({ question, passages: list, classCode, mode: kind, history });
+    const deadline = Date.now() + 50_000;
+    let sent = fitPassages({ passages: top, budget: config.tokenBudget || DEFAULT_TOKEN_BUDGET, maxTokens, build });
+    let text;
+    for (let attempt = 1; ; attempt++) {
+        try {
+            text = await callModel(config, build(sent), fetchImpl, { maxTokens, timeoutMs: Math.max(1000, deadline - Date.now()) });
+            break;
+        } catch (error) {
+            if (attempt > 1 || !(error instanceof ModelError)) throw error;
+            if (error.tooLarge) {
+                // The host told us its real limit; ask for less of the notes and try once more.
+                const budget = error.limit ? Math.floor(error.limit * 0.9) : Math.floor(estimateTokens(build(sent)) * 0.6) + maxTokens;
+                const smaller = fitPassages({ passages: sent, budget, maxTokens, build });
+                if (smaller.length >= sent.length) throw error;
+                sent = smaller;
+            } else if (error.rateLimited && error.retryAfter !== undefined && error.retryAfter * 1000 < deadline - Date.now() - 30_000) {
+                await sleep(error.retryAfter * 1000);
+            } else {
+                throw error;
+            }
+        }
+    }
+    // Passages are only ever dropped from the end, so the citations [1]..[n] still line up.
+    const sentSources = sources.slice(0, sent.length);
     if (kind === "quiz" || kind === "exam") {
         const count = kind === "quiz" ? 5 : 8;
         const expectedNumbers = Array.from({ length: count }, (_, i) => i + 1).join(",");
@@ -356,11 +437,15 @@ async function answer({ db, filesCollection, classCode, question, mode = "ask", 
         const [questions, key] = sections;
         const answers = key?.split(/^[ \t]*\d+[.)][ \t]+/m).slice(1);
         if (sections.length !== 2 || numbers(questions) !== expectedNumbers || numbers(key) !== expectedNumbers ||
-            !answers.every(answer => [...answer.matchAll(/\[(\d+)\]/g)].some(match => sources.some(source => source.n === Number(match[1]))))) {
+            !answers.every(answer => [...answer.matchAll(/\[(\d+)\]/g)].some(match => sentSources.some(source => source.n === Number(match[1]))))) {
             throw new Error(`AI returned an incomplete ${kind}`);
         }
     }
-    return { mode: "ai", kind, answer: text, sources };
+    return { mode: "ai", kind, answer: text, sources: sentSources };
+}
+
+function defaultSleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 module.exports = {
@@ -376,6 +461,10 @@ module.exports = {
     aiConfig,
     buildMessages,
     callModel,
+    estimateTokens,
+    fitPassages,
+    ModelError,
+    DEFAULT_TOKEN_BUDGET,
     indexFile,
     coursePassages,
     takeDailyQuota,

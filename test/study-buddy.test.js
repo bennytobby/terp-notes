@@ -199,3 +199,87 @@ test("a practice exam has room for the full worked key in one model call", async
         json: async () => ({ choices: [{ finish_reason: "stop", message: { content: exam.replace(/\n8\. Worked stack answer \[1\]$/, "") } }] }),
     }) }), /incomplete exam/i);
 });
+
+async function seedLongNotes(count = 30) {
+    const db = fakeDb();
+    const files = db.collection("files");
+    for (let i = 0; i < count; i++) {
+        const file = { classCode: "CMSC216", originalName: `lecture${i}.txt`, filename: `l${i}`, fileHash: `h${i}` };
+        const { insertedId } = await files.insertOne(file);
+        const code = `int *p = malloc(sizeof(int) * ${i}); if (p == NULL) { perror("malloc"); exit(1); } free(p); `;
+        await sb.indexFile(db, { _id: insertedId, ...file }, `Lecture ${i} on pointers and memory. ${code.repeat(12)}`);
+    }
+    return db;
+}
+
+const groq = { baseUrl: "https://api.groq.com/openai/v1", model: "qwen/qwen3.8-27b", dailyLimit: 20, tokenBudget: 7000 };
+const examText = `## Questions\n${Array.from({ length: 8 }, (_, i) => `${i + 1}. Q?`).join("\n")}\n\n## Answer key\n${Array.from({ length: 8 }, (_, i) => `${i + 1}. A [1]`).join("\n")}`;
+const quizText = `## Questions\n${Array.from({ length: 5 }, (_, i) => `${i + 1}. Q?`).join("\n")}\n\n## Answer key\n${Array.from({ length: 5 }, (_, i) => `${i + 1}. A [1]`).join("\n")}`;
+const ok = (content) => ({ ok: true, json: async () => ({ choices: [{ finish_reason: "stop", message: { content } }] }) });
+const failure = (status, message, retryAfter) => ({
+    ok: false,
+    status,
+    headers: { get: (name) => (name === "retry-after" && retryAfter !== undefined ? String(retryAfter) : null) },
+    text: async () => JSON.stringify({ error: { message, type: "tokens", code: "rate_limit_exceeded" } }),
+});
+
+test("cheat sheets and exams from long notes stay inside the per-request token budget", async () => {
+    const db = await seedLongNotes();
+    for (const mode of ["cheatsheet", "exam", "quiz", "flashcards", "summary"]) {
+        const calls = [];
+        const fetchImpl = async (url, init) => {
+            calls.push(JSON.parse(init.body));
+            return ok(mode === "exam" ? examText : mode === "quiz" ? quizText : "- point [1]");
+        };
+        const result = await sb.answer({ db, filesCollection: "files", classCode: "CMSC216", mode, userid: `budget-${mode}`, config: groq, fetchImpl });
+        assert.equal(calls.length, 1, mode);
+        const asked = sb.estimateTokens(calls[0].messages) + calls[0].max_completion_tokens;
+        assert.ok(asked <= groq.tokenBudget, `${mode} asked for ${asked} tokens`);
+        const sentNotes = calls[0].messages.at(-1).content.match(/^\[\d+\] /gm).length;
+        assert.ok(sentNotes >= 1);
+        assert.equal(result.sources.length, sentNotes, `${mode} cites only the notes it sent`);
+    }
+});
+
+test("a request the host calls too large is retried once with fewer notes", async () => {
+    const db = await seedLongNotes();
+    const sizes = [];
+    const fetchImpl = async (url, init) => {
+        const body = JSON.parse(init.body);
+        const asked = sb.estimateTokens(body.messages) + body.max_completion_tokens;
+        sizes.push(asked);
+        if (asked > 6000) return failure(413, `Request too large for model \`qwen/qwen3.8-27b\` on tokens per minute (TPM): Limit 6000, Requested ${asked}, please reduce your message size and try again.`);
+        return ok(examText);
+    };
+    const result = await sb.answer({ db, filesCollection: "files", classCode: "CMSC216", mode: "exam", userid: "big", config: groq, fetchImpl });
+    assert.equal(sizes.length, 2);
+    assert.ok(sizes[0] > 6000 && sizes[1] <= 6000, `sizes ${sizes}`);
+    assert.equal(result.answer, examText);
+
+    // A host that keeps refusing still fails after one retry, with its reason kept for the logs.
+    const refuse = async () => failure(413, "Request too large: Limit 5000, Requested 9000");
+    await assert.rejects(
+        sb.answer({ db, filesCollection: "files", classCode: "CMSC216", mode: "exam", userid: "big2", config: groq, fetchImpl: refuse }),
+        (error) => error.tooLarge && /413.*Limit 5000/.test(error.message),
+    );
+});
+
+test("a rate-limited request waits out a short retry-after once, then reports it as busy", async () => {
+    const db = await seedLongNotes(3);
+    const args = { db, filesCollection: "files", classCode: "CMSC216", mode: "cheatsheet", config: groq };
+    const waits = [];
+    let calls = 0;
+    const result = await sb.answer({
+        ...args,
+        userid: "rl1",
+        sleep: async (ms) => waits.push(ms),
+        fetchImpl: async () => (++calls === 1 ? failure(429, "Rate limit reached: Limit 8000, Used 7900, Requested 500", 2) : ok("- point [1]")),
+    });
+    assert.equal(result.answer, "- point [1]");
+    assert.deepEqual(waits, [2000]);
+
+    await assert.rejects(
+        sb.answer({ ...args, userid: "rl2", sleep: async () => {}, fetchImpl: async () => failure(429, "Rate limit reached, try again in 40s", 40) }),
+        (error) => error.rateLimited && error.status === 429,
+    );
+});
