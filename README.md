@@ -304,7 +304,7 @@ In Vercel, open the Terp Notes project and go to **Settings → Environment Vari
 | `AI_DAILY_LIMIT` | `10` to start (optional, defaults to 25 requests per account per UTC day) |
 | `AI_TOKEN_BUDGET` | Optional. Most tokens one request may use, notes plus the longest reply. Defaults to `7000`, under Groq's 8K tokens-per-minute limit for this model. Set it a little under your plan's TPM limit if that's different. |
 
-Groq refuses any single request bigger than your tokens-per-minute limit, and it counts the reply ceiling too. Study Buddy sends fewer note passages to stay under the budget. If Groq still refuses, it tries once more with fewer passages. Each failure is logged in Vercel as `Study buddy error (mode=…, course=…)` with Groq's own reason.
+Groq refuses any single request bigger than your tokens-per-minute limit, and it counts the reply ceiling too. Study Buddy sends fewer note passages to stay under the budget. If Groq still says a request is too large and it sent more than one passage, it tries once more with fewer passages, sized from Groq's reported limit, or with half the passages if Groq gave no numbers. Each failure is logged in Vercel as `Study buddy error (mode=…, course=…)` with Groq's own reason.
 
 Study Buddy adds `/chat/completions` to the base URL. For local development, set the same variables in your gitignored `.env` and restart the app. For Vercel, redeploy Preview after saving the values. Once Preview works, repeat for **Production** and redeploy there. [Vercel environment variables](https://vercel.com/docs/environment-variables/managing-environment-variables)
 

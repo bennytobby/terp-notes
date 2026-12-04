@@ -112,13 +112,14 @@ function fitPassages({ passages, budget, maxTokens, build }) {
 }
 
 class ModelError extends Error {
-    constructor(message, { status, tooLarge = false, rateLimited = false, limit, retryAfter } = {}) {
+    constructor(message, { status, tooLarge = false, rateLimited = false, limit, requested, retryAfter } = {}) {
         super(message);
         this.name = "ModelError";
         this.status = status;
         this.tooLarge = tooLarge;
         this.rateLimited = rateLimited;
         this.limit = limit;
+        this.requested = requested;
         this.retryAfter = retryAfter;
     }
 }
@@ -140,13 +141,15 @@ async function modelError(res) {
     // Groq: "Request too large ... on tokens per minute (TPM): Limit 8000, Requested 9214, ..."
     const sizes = detail.match(/Limit (\d+), Requested (\d+)/i);
     const limit = sizes ? Number(sizes[1]) : undefined;
-    const tooLarge = res.status === 413 || (sizes ? Number(sizes[2]) > limit : false) || /request too large/i.test(detail);
+    const requested = sizes ? Number(sizes[2]) : undefined;
+    const tooLarge = res.status === 413 || (sizes ? requested > limit : false) || /request too large/i.test(detail);
     const retryAfter = Number(res.headers?.get?.("retry-after"));
     return new ModelError(`AI request failed (${res.status})${detail ? `: ${detail}` : ""}`, {
         status: res.status,
         tooLarge,
         rateLimited: res.status === 429 && !tooLarge,
         limit,
+        requested,
         retryAfter: Number.isFinite(retryAfter) ? retryAfter : undefined,
     });
 }
@@ -415,10 +418,18 @@ async function answer({ db, filesCollection, classCode, question, mode = "ask", 
         } catch (error) {
             if (attempt > 1 || !(error instanceof ModelError)) throw error;
             if (error.tooLarge) {
-                // The host told us its real limit; ask for less of the notes and try once more.
-                const budget = error.limit ? Math.floor(error.limit * 0.9) : Math.floor(estimateTokens(build(sent)) * 0.6) + maxTokens;
-                const smaller = fitPassages({ passages: sent, budget, maxTokens, build });
-                if (smaller.length >= sent.length) throw error;
+                // Send fewer notes and try once more. The host counts tokens its own way, so its
+                // limit is scaled into our estimate's units by how far apart the two counts were.
+                if (sent.length <= 1) throw error;
+                const local = estimateTokens(build(sent)) + maxTokens;
+                const budget = error.limit && error.requested
+                    ? Math.floor(local * (error.limit / error.requested) * 0.9)
+                    : error.limit
+                        ? Math.floor(error.limit * 0.9)
+                        : Math.floor((local - maxTokens) * 0.6) + maxTokens;
+                let smaller = fitPassages({ passages: sent, budget, maxTokens, build });
+                // Even when our estimate says it all fits, the host disagreed: halve the notes.
+                if (smaller.length >= sent.length) smaller = sent.slice(0, Math.floor(sent.length / 2));
                 sent = smaller;
             } else if (error.rateLimited && error.retryAfter !== undefined && error.retryAfter * 1000 < deadline - Date.now() - 30_000) {
                 await sleep(error.retryAfter * 1000);

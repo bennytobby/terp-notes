@@ -256,6 +256,38 @@ test("a request the host calls too large is retried once with fewer notes", asyn
     assert.ok(sizes[0] > 6000 && sizes[1] <= 6000, `sizes ${sizes}`);
     assert.equal(result.answer, examText);
 
+    // A host that counts more tokens than our estimate still gets a smaller retry, even though
+    // the first request was under its limit by our own count.
+    const hostCounts = [];
+    const undercount = async (url, init) => {
+        const body = JSON.parse(init.body);
+        const local = sb.estimateTokens(body.messages) + body.max_completion_tokens;
+        const requested = Math.ceil(local * 1.3);
+        hostCounts.push({ local, requested, notes: body.messages.at(-1).content.match(/^\[\d+\] /gm).length });
+        if (requested > 8000) return failure(413, `Request too large for model \`qwen/qwen3.8-27b\` on tokens per minute (TPM): Limit 8000, Requested ${requested}, please reduce your message size and try again.`);
+        return ok(examText);
+    };
+    const undercounted = await sb.answer({ db, filesCollection: "files", classCode: "CMSC216", mode: "exam", userid: "under", config: groq, fetchImpl: undercount });
+    assert.equal(hostCounts.length, 2);
+    assert.ok(hostCounts[0].local < 8000 && hostCounts[0].requested > 8000, JSON.stringify(hostCounts));
+    assert.ok(hostCounts[1].notes < hostCounts[0].notes && hostCounts[1].requested <= 8000, JSON.stringify(hostCounts));
+    assert.equal(undercounted.sources.length, hostCounts[1].notes);
+
+    // A refusal with no numbers at all still halves the notes for the retry.
+    const noted = [];
+    let first = true;
+    const bare = async (url, init) => {
+        noted.push(JSON.parse(init.body).messages.at(-1).content.match(/^\[\d+\] /gm).length);
+        if (first) {
+            first = false;
+            return failure(413, "Request Entity Too Large");
+        }
+        return ok(examText);
+    };
+    await sb.answer({ db, filesCollection: "files", classCode: "CMSC216", mode: "exam", userid: "bare", config: groq, fetchImpl: bare });
+    assert.equal(noted.length, 2);
+    assert.ok(noted[1] < noted[0], `notes ${noted}`);
+
     // A host that keeps refusing still fails after one retry, with its reason kept for the logs.
     const refuse = async () => failure(413, "Request too large: Limit 5000, Requested 9000");
     await assert.rejects(

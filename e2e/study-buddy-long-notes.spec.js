@@ -4,15 +4,18 @@ const { expect, test } = require("@playwright/test");
 const { seedUser, signIn, withDb } = require("./helpers");
 const { indexFile } = require("../utils/study-buddy");
 
+const fixtureFile = (i) => `e2e-long-notes-cmsc216-${i}.txt`;
 const student = { userid: "e2e_long_notes", firstname: "Lo", lastname: "Ng", email: "e2e_long_notes@terpmail.umd.edu" };
 
 test.beforeAll(async () => {
     await withDb(async (db) => {
         await db.collection("studyUsage").deleteMany({ userid: student.userid });
-        await db.collection("files").deleteMany({ classCode: "CMSC216" });
-        await db.collection("noteTexts").deleteMany({ classCode: "CMSC216" });
+        // Only this fixture's own records, so other CMSC216 test data is left alone.
+        const ours = Array.from({ length: 20 }, (_, i) => fixtureFile(i));
+        await db.collection("files").deleteMany({ filename: { $in: ours } });
+        await db.collection("noteTexts").deleteMany({ filename: { $in: ours } });
         for (let i = 0; i < 20; i++) {
-            const file = { classCode: "CMSC216", originalName: `lecture-${i}.c.txt`, filename: `e2e-cmsc216-${i}.txt`, school: "umd", uploadedBy: student.userid, category: "Lecture Notes", uploadDate: new Date() };
+            const file = { classCode: "CMSC216", originalName: `lecture-${i}.c.txt`, filename: fixtureFile(i), school: "umd", uploadedBy: student.userid, category: "Lecture Notes", uploadDate: new Date() };
             const { insertedId } = await db.collection("files").insertOne(file);
             const code = `int *p = malloc(sizeof(int) * ${i}); if (p == NULL) { perror("malloc"); exit(1); } p[0] = ${i}; free(p); `;
             await indexFile(db, { ...file, _id: insertedId }, `Lecture ${i}: pointers, malloc and the C preprocessor. ${code.repeat(14)}`);
