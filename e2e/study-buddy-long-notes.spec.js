@@ -1,10 +1,8 @@
 // A course with lots of long, code-heavy notes (like CMSC216) must still get a cheat sheet,
 // practice exam and quiz. e2e/mock-llm.js refuses requests over 8K tokens, as Groq does.
 const { expect, test } = require("@playwright/test");
-const { needsDb, seedUser, signIn, withDb } = require("./helpers");
+const { seedUser, signIn, withDb } = require("./helpers");
 const { indexFile } = require("../utils/study-buddy");
-
-test.skip(needsDb, "needs MongoDB");
 
 const student = { userid: "e2e_long_notes", firstname: "Lo", lastname: "Ng", email: "e2e_long_notes@terpmail.umd.edu" };
 
