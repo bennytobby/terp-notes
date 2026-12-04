@@ -49,6 +49,15 @@ That matches the report: quiz works, exam fails, cheat sheet fails.
   5 passed (1.9s)
 ```
 
+## Test isolation (CI follow-up)
+
+The first CI run failed this browser test for an unrelated reason. `e2e/mcp.spec.js` also seeds
+a CMSC216 note (`pointers.txt`). It became source [1], and the mock repeats that title back, so
+the lecture-title check could never match. The test now seeds its own course, `LNOTE216`. With
+`mcp.spec.js` run first: the old version fails (`Expected substring: "mock cheat sheet from
+lecture-"`) and the new one passes. In the full local suite, 7 tests pass and 15 skip because
+they need S3, which only CI has.
+
 Unit tests: `npm run test:unit` reports 54 passed and 0 failed. The test "a request the host calls too
 large is retried once with fewer notes" fails against the first version of the retry, which
 gave up when its own estimate said everything fit. It passes with the current retry, which always
