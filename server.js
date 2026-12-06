@@ -1419,7 +1419,9 @@ async function createDatabaseIndexes() {
         ['account_history', { userId: 1, timestamp: -1 }],
         ['api_cache', { key: 1 }],
         // Rate-limit counters delete themselves when their window ends.
-        ['rate_limits', { expiresAt: 1 }, { expireAfterSeconds: 0 }]
+        ['rate_limits', { expiresAt: 1 }, { expireAfterSeconds: 0 }],
+        // Direct-upload keys issued but not confirmed yet; they expire on their own.
+        ['pendingUploads', { expiresAt: 1 }, { expireAfterSeconds: 0 }]
     ];
     let failed = 0;
     for (const [collection, keys, options] of indexes) {
@@ -2160,6 +2162,19 @@ app.get('/api/umd/majors', async (req, res) => {
     }
 });
 
+// A direct-upload key stays claimable this long: the signed PUT must start within 5 minutes,
+// but a large file can take longer to finish before the browser confirms it.
+const PENDING_UPLOAD_TTL_MS = 60 * 60 * 1000;
+
+function pendingUploadsCollection() {
+    return client.db(fileCollection.db).collection('pendingUploads');
+}
+
+/** The S3 URL saved on a direct upload's file record, always built here and never taken from the browser. */
+function directUploadUrl(s3Key) {
+    return `https://${AWS_BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${s3Key}`;
+}
+
 // Generate presigned URL for direct S3 upload
 app.post('/api/get-upload-url', async (req, res, next) => {
     if (!req.session.user) {
@@ -2184,6 +2199,15 @@ app.post('/api/get-upload-url', async (req, res, next) => {
     const s3Key = `${Date.now()}_${Math.random().toString(36).substring(7)}_${filename}`;
 
     try {
+        // Remember who this key was issued to: /api/confirm-upload accepts only keys it finds here.
+        await ensureConnection();
+        await pendingUploadsCollection().insertOne({
+            _id: s3Key,
+            userid: req.session.user.userid,
+            createdAt: new Date(),
+            expiresAt: new Date(Date.now() + PENDING_UPLOAD_TTL_MS)
+        });
+
         const command = new PutObjectCommand({
             Bucket: AWS_BUCKET,
             Key: s3Key,
@@ -2195,11 +2219,7 @@ app.post('/api/get-upload-url', async (req, res, next) => {
             signableHeaders: new Set(['content-type'])
         });
 
-        res.json({
-            uploadUrl,
-            s3Key,
-            s3Url: `https://${AWS_BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${s3Key}`
-        });
+        res.json({ uploadUrl, s3Key, s3Url: directUploadUrl(s3Key) });
     } catch (error) {
         next(error);
     }
@@ -2229,9 +2249,9 @@ app.post('/api/confirm-upload', async (req, res) => {
         console.warn('Upload cap check failed, continuing:', limitErr?.message);
     }
 
+    // Any s3Url the browser sends is ignored: the record's URL is built from the key on the server.
     const {
         s3Key,
-        s3Url,
         filename,
         filetype,
         filesize,
@@ -2245,8 +2265,8 @@ app.post('/api/confirm-upload', async (req, res) => {
         description
     } = req.body;
 
-
-    if (!s3Key || !s3Url || !filename || !classCode || !fileHash) {
+    if (typeof s3Key !== 'string' || !s3Key || !filename || typeof classCode !== 'string' || !classCode
+        || typeof fileHash !== 'string' || !fileHash) {
         return res.status(400).json({ error: 'Missing required fields' });
     }
     const confirmTypeProblem = uploadTypeProblem(filename, filetype, filesize);
@@ -2255,6 +2275,45 @@ app.post('/api/confirm-upload', async (req, res) => {
 
     try {
         await ensureConnection();
+
+        // Only a key /api/get-upload-url issued to this user, unused and unexpired, may be confirmed.
+        // Anything else is refused before S3 is read or written, so another user's object stays put.
+        const owner = req.session.user.userid;
+        const issued = await pendingUploadsCollection().findOne({ _id: s3Key, userid: owner, expiresAt: { $gt: new Date() } });
+        if (!issued) {
+            return res.status(403).json({ error: "This upload wasn't started from your account, or it has expired. Please upload the file again." });
+        }
+
+        // Read the bytes that were actually uploaded and check them against what the browser claims,
+        // so a made-up hash can't attach this record to someone else's file.
+        let buffer;
+        try {
+            buffer = (await getS3Object({ Bucket: AWS_BUCKET, Key: s3Key })).Body;
+        } catch (readErr) {
+            console.error('Confirm upload: could not read the uploaded file:', readErr.message);
+            return res.status(400).json({ error: "We couldn't find the uploaded file. Please upload it again." });
+        }
+        const discardUpload = async () => {
+            await pendingUploadsCollection().deleteOne({ _id: s3Key, userid: owner });
+            await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: s3Key }))
+                .catch(err => console.error(`Error deleting rejected upload ${s3Key}:`, err.message));
+        };
+        const sizeProblem = uploadTypeProblem(filename, filetype, buffer.length);
+        if (sizeProblem) {
+            await discardUpload();
+            return res.status(400).json({ error: sizeProblem });
+        }
+        const uploadedHash = crypto.createHash('sha256').update(buffer).digest('hex');
+        if (uploadedHash !== fileHash.toLowerCase()) {
+            await discardUpload();
+            return res.status(400).json({ error: "The uploaded file didn't match what your browser sent. Please upload it again." });
+        }
+
+        // Use the key up. If two confirms race, only the one that deletes the claim goes on.
+        const claimed = await pendingUploadsCollection().findOneAndDelete({ _id: s3Key, userid: owner });
+        if (!claimed) {
+            return res.status(409).json({ error: 'This upload was already confirmed.' });
+        }
 
         // Check for contextual duplicates (same content AND same context)
         const normalizedClassCode = classCode.trim().toUpperCase();
@@ -2266,7 +2325,7 @@ app.post('/api/confirm-upload', async (req, res) => {
             .db(fileCollection.db)
             .collection(fileCollection.collection)
             .findOne({
-                fileHash: fileHash,
+                fileHash: uploadedHash,
                 classCode: normalizedClassCode,
                 semester: normalizedSemester,
                 year: normalizedYear,
@@ -2289,7 +2348,7 @@ app.post('/api/confirm-upload', async (req, res) => {
         const existingFileDifferentContext = await client
             .db(fileCollection.db)
             .collection(fileCollection.collection)
-            .findOne({ fileHash: fileHash });
+            .findOne({ fileHash: uploadedHash });
 
         if (existingFileDifferentContext) {
             // File exists but in different context - reuse S3 file, create new metadata entry
@@ -2297,7 +2356,7 @@ app.post('/api/confirm-upload', async (req, res) => {
 
         // Determine S3 file to use and whether to delete the new upload
         let finalS3Key = s3Key;
-        let finalS3Url = s3Url;
+        let finalS3Url = directUploadUrl(s3Key);
         let shouldDeleteNewS3File = false;
 
         if (existingFileDifferentContext) {
@@ -2307,20 +2366,11 @@ app.post('/api/confirm-upload', async (req, res) => {
             shouldDeleteNewS3File = true;
         }
 
-        // Same checks as /upload and imports: confidential scan, school, study index. The bytes are
-        // already in S3, so read them back once (a duplicate reuses the original's scan and chunks).
+        // Same checks as /upload and imports: confidential scan, school, study index, on the bytes
+        // read back above (a duplicate reuses the original's scan and chunks).
         const reuse = existingFileDifferentContext;
-        let buffer = null;
-        if (!(reuse && reuse.confidentialScan && reuse.confidentialScan.status !== 'pending')) {
-            try {
-                buffer = (await getS3Object({ Bucket: AWS_BUCKET, Key: s3Key })).Body;
-            } catch (readErr) {
-                console.error('Confirm upload: could not read file back for scanning:', readErr.message);
-            }
-        }
-        const { confidentialScan, quarantined, text: extractedText } = buffer || reuse
-            ? await notePipeline.assessNote({ buffer, mimetype: filetype, name: filename, existingFile: reuse, timeoutMs: 6000 })
-            : { confidentialScan: { status: 'pending', level: 'none', findings: [], reason: 'file not readable yet', scannedAt: new Date() }, quarantined: false, text: null };
+        const { confidentialScan, quarantined, text: extractedText } =
+            await notePipeline.assessNote({ buffer, mimetype: filetype, name: filename, existingFile: reuse, timeoutMs: 6000 });
 
         // Save file metadata
         const fileMeta = {
@@ -2328,8 +2378,8 @@ app.post('/api/confirm-upload', async (req, res) => {
             originalName: filename,
             s3Url: finalS3Url,
             mimetype: filetype,
-            size: filesize,
-            fileHash: fileHash,
+            size: buffer.length,
+            fileHash: uploadedHash,
             uploadDate: new Date(),
             uploadedBy: req.session.user.userid,
             description: description || "",
@@ -2358,7 +2408,7 @@ app.post('/api/confirm-upload', async (req, res) => {
         try {
             const db = client.db(fileCollection.db);
             const indexText = extractedText
-                || (reuse ? ((await db.collection('noteTexts').findOne({ fileHash: fileHash }))?.chunks || []).join('\n\n') : '');
+                || (reuse ? ((await db.collection('noteTexts').findOne({ fileHash: uploadedHash }))?.chunks || []).join('\n\n') : '');
             if (indexText) await studyBuddy.indexFile(db, { ...fileMeta, _id: insertResult.insertedId }, indexText);
         } catch (indexErr) {
             console.error('Study index failed:', indexErr.message);

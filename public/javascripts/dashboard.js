@@ -506,9 +506,9 @@
             try {
                 step(0);
                 const fileHash = await sha256(file);
-                const { uploadUrl, s3Key, s3Url } = await postJson('/api/get-upload-url', { filename: file.name, filetype: type, filesize: file.size });
+                const { uploadUrl, s3Key } = await postJson('/api/get-upload-url', { filename: file.name, filetype: type, filesize: file.size });
                 await put(uploadUrl, file, type, p => step(p * 0.9));
-                const r = await postJson('/api/confirm-upload', { s3Key, s3Url, filename: file.name, filetype: type, filesize: file.size, fileHash, ...v });
+                const r = await postJson('/api/confirm-upload', { s3Key, filename: file.name, filetype: type, filesize: file.size, fileHash, ...v });
                 if (r.duplicate) result.duplicates++;
                 else result.uploaded++;
                 if (r.held) result.held.push(file.name);

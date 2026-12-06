@@ -3,7 +3,7 @@
 // page links to the study buddy, and that imports are held to the upload form's class details.
 // Needs MongoDB and an S3-compatible store (CI runs S3Mock and sets AWS_S3_ENDPOINT).
 const { expect, test } = require("@playwright/test");
-const { CreateBucketCommand } = require("@aws-sdk/client-s3");
+const { CreateBucketCommand, HeadObjectCommand } = require("@aws-sdk/client-s3");
 const crypto = require("node:crypto");
 const { createTestS3Client, needsDb, seedUser, signIn, withDb } = require("./helpers");
 
@@ -20,6 +20,28 @@ test.beforeAll(async () => {
         await db.collection("noteTexts").deleteMany({ classCode: "CMSC216" });
     });
 });
+
+const sha256 = (body) => crypto.createHash("sha256").update(body).digest("hex");
+const details = { classCode: "CMSC216", professor: "Test Professor", semester: "Fall", year: "2026", category: "Lecture Notes" };
+
+/** Gets a signed URL and PUTs the bytes to S3, without confirming. */
+async function putOnly(page, name, text, type = "text/plain") {
+    const body = Buffer.from(text);
+    const signed = await (await page.request.post("/api/get-upload-url", { data: { filename: name, filetype: type, filesize: body.length } })).json();
+    expect((await page.request.put(signed.uploadUrl, { data: body, headers: { "Content-Type": type } })).ok()).toBe(true);
+    return { s3Key: signed.s3Key, body };
+}
+
+function confirm(page, s3Key, name, body, extra = {}) {
+    return page.request.post("/api/confirm-upload", {
+        // s3Url is sent the way the old dashboard did; the server must ignore it.
+        data: { s3Key, s3Url: `https://${bucket}.s3.us-east-1.amazonaws.com/${s3Key}`, filename: name, filetype: "text/plain", filesize: body.length, fileHash: sha256(body), ...details, ...extra },
+    });
+}
+
+async function objectExists(key) {
+    return s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key })).then(() => true, () => false);
+}
 
 /** What the dashboard does: the browser PUTs the file to S3, then confirms it. */
 async function directUpload(page, name, text, type = "text/plain") {
@@ -82,6 +104,58 @@ test("a direct upload is indexed for the study buddy, scanned and tagged with th
     // And it shows up as a course in the study buddy (old /study links open the panel).
     await page.goto("/study");
     await expect(page.getByLabel("Study Buddy course").locator("option", { hasText: "CMSC216" })).toHaveCount(1);
+});
+
+test("confirming an upload key you weren't issued is refused and leaves the object in place", async ({ page, browser }) => {
+    const other = { userid: "e2e_direct_other", firstname: "Oth", lastname: "Er", email: "e2e_direct_other@terpmail.umd.edu" };
+    await withDb((db) => db.collection("files").deleteMany({ uploadedBy: other.userid }));
+    const otherPage = await (await browser.newContext()).newPage();
+    await signIn(otherPage, other.userid, await seedUser(other));
+    await signIn(page, user.userid, await seedUser(user));
+
+    // The other student's confirmed note, and one they've PUT but not confirmed yet.
+    const stamp = Date.now();
+    const theirs = `Their notes ${stamp}\nHeap allocation with malloc and free.`;
+    await directUpload(otherPage, "theirs.txt", theirs);
+    const theirFile = await withDb((db) => db.collection("files").findOne({ uploadedBy: other.userid, originalName: "theirs.txt" }));
+    const pending = await putOnly(otherPage, "pending.txt", `Pending ${stamp}`);
+
+    // (1) The duplicate path: their real hash and class details, plus their key. Must not delete it.
+    const dup = await confirm(page, theirFile.filename, "theirs.txt", Buffer.from(theirs));
+    expect(dup.status()).toBe(403);
+    expect(await objectExists(theirFile.filename)).toBe(true);
+    const dupPending = await confirm(page, pending.s3Key, "pending.txt", pending.body);
+    expect(dupPending.status()).toBe(403);
+    expect(await objectExists(pending.s3Key)).toBe(true);
+
+    // (2) The new-record path: a fresh class, so no duplicate. Must not create a record on their bytes.
+    for (const key of [theirFile.filename, pending.s3Key]) {
+        const res = await confirm(page, key, "grab.txt", Buffer.from(theirs), { classCode: "CMSC330" });
+        expect(res.status()).toBe(403);
+        expect(await objectExists(key)).toBe(true);
+    }
+    expect(await withDb((db) => db.collection("files").countDocuments({ uploadedBy: user.userid, filename: { $in: [theirFile.filename, pending.s3Key] } }))).toBe(0);
+
+    // A key can be confirmed once, by the user it was issued to; the client's s3Url is ignored.
+    const mine = await putOnly(page, "mine.txt", `Mine ${stamp}`);
+    expect((await confirm(page, mine.s3Key, "mine.txt", mine.body, { s3Url: "https://evil.example/x" })).ok()).toBe(true);
+    const saved = await withDb((db) => db.collection("files").findOne({ filename: mine.s3Key }));
+    expect(saved.uploadedBy).toBe(user.userid);
+    expect(saved.s3Url).toBe(`https://${bucket}.s3.us-east-1.amazonaws.com/${mine.s3Key}`);
+    expect((await confirm(page, mine.s3Key, "mine.txt", mine.body, { classCode: "CMSC330" })).status()).toBe(403);
+
+    // A hash that doesn't match the uploaded bytes can't borrow another file's record: refused,
+    // and only the caller's own upload is cleaned up.
+    const liar = await putOnly(page, "liar.txt", `Not their notes ${stamp}`);
+    const lie = await confirm(page, liar.s3Key, "liar.txt", liar.body, { fileHash: theirFile.fileHash, classCode: "CMSC330" });
+    expect(lie.status()).toBe(400);
+    expect(await objectExists(liar.s3Key)).toBe(false);
+    expect(await objectExists(theirFile.filename)).toBe(true);
+    expect(await withDb((db) => db.collection("files").countDocuments({ uploadedBy: user.userid, fileHash: theirFile.fileHash }))).toBe(0);
+
+    // The other student can still confirm their own pending upload.
+    expect((await confirm(otherPage, pending.s3Key, "pending.txt", pending.body)).ok()).toBe(true);
+    await otherPage.context().close();
 });
 
 test("a PDF upload is read and indexed (PDF reading must not need native modules)", async ({ page }) => {
