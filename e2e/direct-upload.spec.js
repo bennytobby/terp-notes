@@ -158,6 +158,32 @@ test("confirming an upload key you weren't issued is refused and leaves the obje
     await otherPage.context().close();
 });
 
+test("when a good and a bad confirm race for one key, only the winner acts and no record points at missing bytes", async ({ page }) => {
+    await signIn(page, user.userid, await seedUser(user));
+    for (let round = 0; round < 6; round++) {
+        const name = `race-${round}.txt`;
+        const up = await putOnly(page, name, `Race ${round} ${Date.now()}`);
+        const [good, bad] = await Promise.all([
+            confirm(page, up.s3Key, name, up.body, { classCode: "CMSC330" }),
+            confirm(page, up.s3Key, name, up.body, { classCode: "CMSC330", fileHash: sha256(Buffer.from(`wrong ${round}`)) }),
+        ]);
+        const record = await withDb((db) => db.collection("files").findOne({ filename: up.s3Key }));
+        const exists = await objectExists(up.s3Key);
+        // Exactly one request holds the claim; the other is refused without touching S3.
+        expect([good.status(), bad.status()].filter((s) => s === 403)).toHaveLength(1);
+        if (good.ok()) {
+            expect(bad.status()).toBe(403);
+            expect(record).not.toBeNull();
+            expect(exists).toBe(true);
+        } else {
+            expect(good.status()).toBe(403);
+            expect(bad.status()).toBe(400);
+            expect(record).toBeNull();
+            expect(exists).toBe(false);
+        }
+    }
+});
+
 test("a PDF upload is read and indexed (PDF reading must not need native modules)", async ({ page }) => {
     const password = await seedUser(user);
     await signIn(page, user.userid, password);

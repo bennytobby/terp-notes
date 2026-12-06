@@ -2279,12 +2279,15 @@ app.post('/api/confirm-upload', async (req, res) => {
     try {
         await ensureConnection();
 
-        // Only a key /api/get-upload-url issued to this user, unused and unexpired, may be confirmed.
-        // Anything else is refused before S3 is read or written, so another user's object stays put.
+        // Only a key /api/get-upload-url issued to this user, unused and unexpired, may be confirmed,
+        // and it is used up here, atomically, before anything else happens. Only the one request
+        // that wins this claim may delete the object or save a record, so a key that isn't yours,
+        // or that another confirm already took, is refused before S3 is read or written.
         const owner = req.session.user.userid;
-        const issued = await pendingUploadsCollection().findOne({ _id: s3Key, userid: owner, expiresAt: { $gt: new Date() } });
-        if (!issued) {
-            return res.status(403).json({ error: "This upload wasn't started from your account, or it has expired. Please upload the file again." });
+        const claimed = await pendingUploadsCollection()
+            .findOneAndDelete({ _id: s3Key, userid: owner, expiresAt: { $gt: new Date() } });
+        if (!claimed) {
+            return res.status(403).json({ error: "This upload wasn't started from your account, was already confirmed, or has expired. Please upload the file again." });
         }
 
         // Read the bytes that were actually uploaded and check them against what the browser claims,
@@ -2296,11 +2299,9 @@ app.post('/api/confirm-upload', async (req, res) => {
             console.error('Confirm upload: could not read the uploaded file:', readErr.message);
             return res.status(400).json({ error: "We couldn't find the uploaded file. Please upload it again." });
         }
-        const discardUpload = async () => {
-            await pendingUploadsCollection().deleteOne({ _id: s3Key, userid: owner });
-            await s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: s3Key }))
-                .catch(err => console.error(`Error deleting rejected upload ${s3Key}:`, err.message));
-        };
+        // This request holds the claim, so the object is its to remove.
+        const discardUpload = () => s3.send(new DeleteObjectCommand({ Bucket: AWS_BUCKET, Key: s3Key }))
+            .catch(err => console.error(`Error deleting rejected upload ${s3Key}:`, err.message));
         const sizeProblem = uploadTypeProblem(filename, filetype, buffer.length);
         if (sizeProblem) {
             await discardUpload();
@@ -2312,11 +2313,6 @@ app.post('/api/confirm-upload', async (req, res) => {
             return res.status(400).json({ error: "The uploaded file didn't match what your browser sent. Please upload it again." });
         }
 
-        // Use the key up. If two confirms race, only the one that deletes the claim goes on.
-        const claimed = await pendingUploadsCollection().findOneAndDelete({ _id: s3Key, userid: owner });
-        if (!claimed) {
-            return res.status(409).json({ error: 'This upload was already confirmed.' });
-        }
 
         // Check for contextual duplicates (same content AND same context)
         const normalizedClassCode = classCode.trim().toUpperCase();
