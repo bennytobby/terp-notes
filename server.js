@@ -88,6 +88,7 @@ const courseStaff = require('./utils/course-staff');
 const schools = require('./utils/schools');
 const notePipeline = require('./utils/note-pipeline');
 const noteDetails = require('./utils/note-details');
+const { rejectOperatorKeys } = require('./utils/operator-keys');
 const studyBuddy = require('./utils/study-buddy');
 const mcp = require('./utils/mcp');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
@@ -450,6 +451,8 @@ async function validateContent(content, fieldName) {
 // Files go straight to S3 (or through multer), so form and JSON bodies are small.
 app.use(express.urlencoded({ extended: false, limit: '200kb' }));
 app.use(express.json({ limit: '1mb' }));
+// Request values go straight into MongoDB filters, so no body or query may carry `$` keys.
+app.use(rejectOperatorKeys);
 app.use(cookieParser());
 app.set("views", path.resolve(__dirname, "views"));
 app.set("view engine", "ejs");
@@ -4267,7 +4270,8 @@ app.post('/loginSubmit', loginLimiter, async function (req, res) {
 });
 
 // File upload (supports single or multiple files)
-app.post("/upload", uploadLimiter, upload.array("documents", 50), async (req, res) => {
+// Multer parses `field[key]` names into objects, so check its fields again after it runs.
+app.post("/upload", uploadLimiter, upload.array("documents", 50), rejectOperatorKeys, async (req, res) => {
     if (!req.session.user) return res.redirect("/login");
 
     // Check if user is viewer
