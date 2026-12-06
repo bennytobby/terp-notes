@@ -1,43 +1,19 @@
-// A signed-in user must not be able to slip MongoDB operators into a filter (GHSA-25v4-hrwm-qj9f
-// is the Mongoose version of this bug). Before the fix, `fileHash: { $ne: null }` made
-// /api/confirm-upload return another user's held file record as a "duplicate".
-// Needs MongoDB only: the request is refused before S3 is touched.
+// Nobody may slip MongoDB operators into a filter (GHSA-25v4-hrwm-qj9f is the Mongoose version
+// of this bug). Before the fix, `fileHash: { $ne: null }` made /api/confirm-upload return another
+// user's file record, held files included, as a "duplicate". The guard runs before every route,
+// sign-in included, so these requests are refused before any database query and need no fixtures.
 const { expect, test } = require("@playwright/test");
-const { needsDb, seedUser, signIn, withDb } = require("./helpers");
 
-test.skip(needsDb, "needs MongoDB");
+const refused = "Field names can't start with $.";
 
-const course = "OPINJ101";
-const user = { userid: "e2e_opinj", firstname: "Oscar", lastname: "Pinj", email: "e2e_opinj@terpmail.umd.edu" };
-const held = {
-    filename: "opinj_held_secret.pdf",
-    originalName: "held secret.pdf",
-    fileHash: "a".repeat(64),
-    classCode: course,
-    semester: "Fall",
-    year: "2026",
-    professor: "Nobody",
-    uploadedBy: "e2e_opinj_victim",
-    quarantined: true,
-    uploadDate: new Date(),
-};
+async function expectRefused(response) {
+    expect(response.status()).toBe(400);
+    const body = await response.json();
+    expect(body).toEqual({ error: refused });
+}
 
-test.beforeAll(async () => {
-    await withDb(async (db) => {
-        await db.collection("files").deleteMany({ classCode: course });
-        await db.collection("files").insertOne({ ...held });
-    });
-});
-
-test.afterAll(async () => {
-    await withDb((db) => db.collection("files").deleteMany({ classCode: course }));
-});
-
-test("operator keys in a body or query are refused before any route runs", async ({ page }) => {
-    const password = await seedUser(user);
-    await signIn(page, user.userid, password);
-
-    const confirm = await page.request.post("/api/confirm-upload", {
+test("an operator in an upload confirmation is refused before the route runs", async ({ request }) => {
+    const res = await request.post("/api/confirm-upload", {
         data: {
             s3Key: "1_x_probe.pdf",
             s3Url: "https://example.invalid/1_x_probe.pdf",
@@ -45,7 +21,7 @@ test("operator keys in a body or query are refused before any route runs", async
             filetype: "application/pdf",
             filesize: 10,
             fileHash: { $ne: null },
-            classCode: course,
+            classCode: "OPINJ101",
             semester: "Fall",
             year: "2026",
             professor: "Nobody",
@@ -53,32 +29,32 @@ test("operator keys in a body or query are refused before any route runs", async
             description: "probe",
         },
     });
-    expect(confirm.status()).toBe(400);
-    const text = await confirm.text();
-    expect(text).not.toContain(held.filename);
-    expect(text).toContain("can't start with $");
+    await expectRefused(res);
+});
 
-    const edit = await page.request.post("/edit-file", {
-        data: { filename: { $regex: "^opinj" }, classCode: course, professor: "x", semester: "Fall", year: "2026", category: "Notes", description: "x" },
-    });
-    expect(edit.status()).toBe(400);
+test("operators nested anywhere in a body are refused, including internal ones", async ({ request }) => {
+    await expectRefused(await request.post("/edit-file", {
+        data: { filename: { $regex: "^a" }, classCode: "OPINJ101", professor: "x", semester: "Fall", year: "2026", category: "Notes", description: "x" },
+    }));
+    await expectRefused(await request.post("/bulk-download", {
+        data: { filenames: ["a.pdf", { $_internalSchemaXor: [{ $alwaysFalse: 1 }, { uploadedBy: { $ne: null } }] }] },
+    }));
+});
 
-    const query = await page.request.get("/api/umd/courses?q[$ne]=x");
-    expect(query.status()).toBe(400);
-
-    // The record is untouched and ordinary requests still work.
-    await withDb(async (db) => {
-        const doc = await db.collection("files").findOne({ filename: held.filename });
-        expect(doc.description).toBeUndefined();
-        expect(await db.collection("files").countDocuments({ classCode: course })).toBe(1);
-    });
-    const dashboard = await page.goto("/dashboard");
-    expect(dashboard.status()).toBe(200);
+test("an operator in a query string is refused", async ({ request }) => {
+    await expectRefused(await request.get("/api/umd/courses?q[$ne]=x"));
 });
 
 test("a login with an operator for the password is refused", async ({ request }) => {
-    const res = await request.post("/loginSubmit", {
-        data: { userid: user.userid, password: { $ne: null } },
-    });
-    expect(res.status()).toBe(400);
+    await expectRefused(await request.post("/loginSubmit", {
+        data: { userid: "e2e_opinj", password: { $ne: null } },
+    }));
+});
+
+test("ordinary requests with $ inside values still reach their routes", async ({ request }) => {
+    // Not signed in, so the route's own sign-in check answers, not the guard.
+    const res = await request.post("/api/confirm-upload", { data: { description: "costs $5" } });
+    expect(res.status()).toBe(401);
+    const home = await request.get("/?q=%245");
+    expect(home.status()).toBe(200);
 });
