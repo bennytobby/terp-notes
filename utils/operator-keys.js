@@ -3,7 +3,7 @@
 // Routes put request values straight into native-driver filters, for example
 // `findOne({ fileHash: req.body.fileHash })`. A JSON body, an extended query string
 // (`?a[$ne]=x`) or a multipart field (`a[$ne]`) can turn that value into an object such as
-// `{ "$ne": null }`, which matches any document. No real form or API client sends a field
+// `{ "$ne": null }`, which matches every document that has that field set. No real form or API client sends a field
 // name that starts with `$`, so any request carrying one is refused before a route runs.
 //
 // Mongoose's `sanitizeFilter` learned the hard way that a list of banned operators is never
