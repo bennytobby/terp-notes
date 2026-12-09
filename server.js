@@ -466,7 +466,8 @@ const session = require("express-session");
 const jwt = require('jsonwebtoken');
 
 // Configure session store for Vercel compatibility
-const MongoStore = require('connect-mongo');
+// connect-mongo 6 exports the store by name (and as `default`), not as the module itself.
+const { MongoStore } = require('connect-mongo');
 
 if (!process.env.SECRET_KEY) {
     const message = 'SECRET_KEY is not set. Sessions cannot be signed safely without it.';
