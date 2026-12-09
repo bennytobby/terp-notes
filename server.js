@@ -25,18 +25,9 @@ if (missingVars.length > 0) {
 const uri = process.env.MONGO_CONNECTION_STRING;
 const fileCollection = { db: process.env.MONGO_DB_NAME, collection: process.env.MONGO_FILECOLLECTION };
 const userCollection = { db: process.env.MONGO_DB_NAME, collection: process.env.MONGO_USERCOLLECTION };
-const { MongoClient, ServerApiVersion, ObjectId } = require('mongodb');
-// One client for the whole process. The driver keeps a connection pool, so concurrent requests
-// share connections instead of opening their own. The pool is kept small because every warm
-// serverless instance holds its own.
-const client = new MongoClient(uri, {
-    serverApi: ServerApiVersion.v1,
-    maxPoolSize: Number(process.env.MONGO_MAX_POOL) || 10,
-    minPoolSize: 0,
-    maxIdleTimeMS: 60_000,
-    serverSelectionTimeoutMS: 8_000,
-    retryWrites: true
-});
+const { ObjectId } = require('mongodb');
+const { createMongoClient } = require('./utils/mongo-client');
+const client = createMongoClient(uri);
 
 // Connects once and reuses the same promise for every caller, so a burst of requests on a cold
 // start makes one connection attempt instead of one each. A failed attempt is forgotten so the
@@ -466,7 +457,8 @@ const session = require("express-session");
 const jwt = require('jsonwebtoken');
 
 // Configure session store for Vercel compatibility
-const MongoStore = require('connect-mongo');
+// connect-mongo 6 exports the store by name (and as `default`), not as the module itself.
+const { MongoStore } = require('connect-mongo');
 
 if (!process.env.SECRET_KEY) {
     const message = 'SECRET_KEY is not set. Sessions cannot be signed safely without it.';
