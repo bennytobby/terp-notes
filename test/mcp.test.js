@@ -64,6 +64,14 @@ test("MCP tools list, search and read notes, never returning held files", async 
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map((t) => t.name).sort(), ["fetch", "get_note", "list_courses", "search", "search_notes"]);
     assert.ok(tools.every((t) => t.annotations?.readOnlyHint), "all tools are read-only");
+    const { properties, required } = tools.find((t) => t.name === "search_notes").inputSchema;
+    assert.deepEqual(required, ["query"]);
+    assert.equal(properties.query.minLength, 2);
+    assert.equal(properties.query.maxLength, 500);
+    assert.equal(properties.course.maxLength, 12);
+    assert.equal(properties.limit.type, "integer");
+    assert.equal(properties.limit.minimum, 1);
+    assert.equal(properties.limit.maximum, 10);
 
     assert.deepEqual(parse(await client.callTool({ name: "list_courses", arguments: {} })), [
         { course: "CMSC132", notes_count: 1 },
@@ -87,6 +95,8 @@ test("MCP tools list, search and read notes, never returning held files", async 
 
     const bad = await client.callTool({ name: "search_notes", arguments: { query: "x" } });
     assert.equal(bad.isError, true, "input is validated");
+    const badLimit = await client.callTool({ name: "search_notes", arguments: { query: "stack", limit: 1.5 } });
+    assert.equal(badLimit.isError, true, "fractional limits are rejected");
 });
 
 test("the uploader still sees their own held file", async () => {
