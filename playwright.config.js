@@ -30,7 +30,8 @@ module.exports = defineConfig({
                       reuseExistingServer: false,
                   },
                   {
-                  command: "node server.js",
+                  // Match Vercel's Node 22 runtime, which rejects require() of ESM.
+                  command: "node --no-experimental-require-module server.js",
                   url: `http://127.0.0.1:${port}/health`,
                   reuseExistingServer: false,
                   timeout: 60_000,
