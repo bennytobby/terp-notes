@@ -1276,7 +1276,6 @@ app.use(async (req, res, next) => {
 
 /* Email Handling - Resend Only */
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
-const { ZipArchive } = require('archiver');
 
 // Test email configuration on startup
 
@@ -1354,6 +1353,7 @@ async function downloadFileFromS3(filename) {
  * @returns {Buffer} Zip file as buffer
  */
 async function createZipFromFiles(files) {
+    const { ZipArchive } = await import('archiver');
     return new Promise((resolve, reject) => {
         const archive = new ZipArchive({ zlib: { level: 9 } });
         const chunks = [];
@@ -3901,6 +3901,8 @@ app.post("/bulk-download", async (req, res) => {
         if (fileDocs.length === 0) {
             return res.status(404).json({ error: 'No valid files found' });
         }
+
+        const { ZipArchive } = await import('archiver');
 
         // Generate unique download ID for progress tracking
         const downloadId = `download_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
