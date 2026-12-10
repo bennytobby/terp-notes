@@ -1276,7 +1276,7 @@ app.use(async (req, res, next) => {
 
 /* Email Handling - Resend Only */
 const resend = process.env.RESEND_API_KEY ? new Resend(process.env.RESEND_API_KEY) : null;
-const { ZipArchive } = require('archiver');
+const archiver = require('archiver');
 
 // Test email configuration on startup
 
@@ -1355,7 +1355,7 @@ async function downloadFileFromS3(filename) {
  */
 async function createZipFromFiles(files) {
     return new Promise((resolve, reject) => {
-        const archive = new ZipArchive({ zlib: { level: 9 } });
+        const archive = archiver('zip', { zlib: { level: 9 } });
         const chunks = [];
 
         archive.on('data', (chunk) => chunks.push(chunk));
@@ -3919,7 +3919,7 @@ app.post("/bulk-download", async (req, res) => {
         res.setHeader('Content-Disposition', `attachment; filename="terp-notes-bulk-${Date.now()}.zip"`);
         res.setHeader('X-Download-ID', downloadId); // Send download ID for progress tracking
 
-        const archive = new ZipArchive({ zlib: { level: 9 } });
+        const archive = archiver('zip', { zlib: { level: 9 } });
         archive.pipe(res);
 
         let processedCount = 0;

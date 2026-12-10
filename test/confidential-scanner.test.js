@@ -1,7 +1,7 @@
 // Unit tests: node --test test/
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { ZipArchive } = require("archiver");
+const archiver = require("archiver");
 const { scanText, scanUpload, luhn, mask } = require("../utils/confidential-scanner");
 
 const types = (r) => r.findings.map((f) => f.type).sort();
@@ -95,7 +95,7 @@ function minimalPdf(text) {
 
 function minimalDocx(text) {
     return new Promise((resolve, reject) => {
-        const zip = new ZipArchive();
+        const zip = archiver("zip");
         const chunks = [];
         zip.on("data", (c) => chunks.push(c));
         zip.on("end", () => resolve(Buffer.concat(chunks)));
