@@ -1,12 +1,12 @@
 # Production audit with both dependency fixes
 
-The Zod patch and PR #27 addressed separate branches of the dependency tree.
-This worktree combines them. The fresh combined production install reports
-zero findings.
+The Zod patch (PR #28) and PR #27 addressed separate branches of the
+dependency tree. Current main (`76d38a3`) combines them, and its fresh
+production install reports zero findings.
 
 ## Before and after
 
-On Node 22.23.5 and npm 11.20.0, copy each manifest into its own empty
+Re-run on 2026-12-10 with Node 26.13.1 and npm 11.20.0: copy each manifest into its own empty
 directory and run these commands. The temporary lockfiles record the fresh
 resolutions.
 
@@ -16,7 +16,7 @@ npm ls --omit=dev archiver archiver-utils zip-stream glob minimatch uuid zod
 npm audit --omit=dev --json
 ```
 
-| Production path | Zod branch before PR #27 (`dc25d47`) | PR #27 base (`a38095c`) | Combined |
+| Production path | Zod branch before PR #27 (`dc25d47`) | PR #27 base (`a38095c`) | Combined (main `76d38a3`) |
 | --- | --- | --- | --- |
 | Archiver → archiver-utils → glob → minimatch | 7.0.1 → 5.0.2 → 10.5.0 → 9.0.9 | Path removed by Archiver 8.0.0 | Path absent |
 | Archiver → readdir-glob → minimatch | 7.0.1 → 1.1.3 → 5.1.9 | 8.0.0 → 3.0.0 → 11.0.12 | Same |
@@ -25,10 +25,11 @@ npm audit --omit=dev --json
 | googleapis → googleapis-common → uuid | 144.0.0 → 7.2.0 → 9.0.1 | Same parents, uuid 11.1.1 | Same |
 | Zod (app, MCP SDK, schema converter peer) | 4.6.6 | 3.25.76 | 4.6.6 |
 | npm audit totals | 9 moderate | 1 high (Zod) | 0 |
+| `metadata.vulnerabilities` | `{"moderate":9,"high":0,"total":9}` | `{"moderate":0,"high":1,"total":1}` | `{"moderate":0,"high":0,"total":0}` |
 
-The [original Zod proof](2026-12-10-zod-4.6.6.md) recorded three moderate
-package findings. The fresh audit of its manifest lists the same three
-packages with advisories, plus six affected parents reported by npm:
+npm counts every affected package, not only the ones with their own
+advisory. In the `dc25d47` column, three packages carry advisories (glob,
+minimatch and uuid) and npm adds six parents that depend on them:
 Archiver, archiver-utils, zip-stream, gaxios, googleapis-common, and
 googleapis. Zip-stream 6.0.1 shares archiver-utils 5.0.2 in the old tree.
 The combined manifest retains the [Archiver and UUID fixes from PR #27](2026-12-10-archiver-uuid-audit.md)
@@ -62,8 +63,8 @@ passed for 327 signatures and 55 attestations.
   [UUID advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq)
 
 The source trace found no app path that reaches the affected operations.
-The installed tree already clears the moderate findings with PR #27, so the
-only change to the base manifest is the Zod pin from the separate patch.
+PR #27 already clears the moderate findings and PR #28 clears the Zod
+finding, so this record changes no code or manifest.
 
 ## App verification
 
