@@ -9,7 +9,7 @@
  *     "No authentication" (ChatGPT, Claude.ai). Treat that URL like a password.
  */
 const crypto = require("crypto");
-const { z } = require("zod");
+const { z } = require("zod/v4");
 const { McpServer } = require("@modelcontextprotocol/sdk/server/mcp.js");
 const studyBuddy = require("./study-buddy");
 const schools = require("./schools");
@@ -139,7 +139,7 @@ function buildServer({ db, filesCollection, baseUrl, user }) {
             inputSchema: {
                 query: z.string().min(2).max(500).describe("What to look for"),
                 course: z.string().max(12).optional().describe("Course code, e.g. CMSC131"),
-                limit: z.number().int().min(1).max(10).optional().describe("How many passages (default 5)"),
+                limit: z.int().min(1).max(10).optional().describe("How many passages (default 5)"),
             },
             annotations: readOnly,
         },
