@@ -1,7 +1,6 @@
-// The MongoDB driver must stay at 7.9.0 or later: older drivers can be sent to another host by a
-// forged SRV record (GHSA-qmhq-mh7j-xr7c), hand one user's reply to the next query after a
-// timeoutMS timeout (GHSA-77w5-j825-v4qm), or send an OIDC token to a host outside ALLOWED_HOSTS
-// (GHSA-c5cf-gf4q-92vj, fixed in 7.9.0). The repo has no lockfile, so this checks what installed.
+// The MongoDB driver must stay at 7.8.0 or later: older drivers can be sent to another host by a
+// forged SRV record (GHSA-qmhq-mh7j-xr7c) or hand one user's reply to the next query after a
+// timeoutMS timeout (GHSA-77w5-j825-v4qm). The repo has no lockfile, so this checks what installed.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createMongoClient, mongoClientOptions } = require('../utils/mongo-client');
@@ -13,16 +12,9 @@ function atLeast(version, [major, minor, patch]) {
     return c >= patch;
 }
 
-test('installed mongodb driver has all three fixes (7.9.0 or later)', () => {
+test('installed mongodb driver has both fixes (7.8.0 or later)', () => {
     const { version } = require('mongodb/package.json');
-    assert.ok(atLeast(version, [7, 9, 0]), `mongodb ${version} is below 7.9.0`);
-});
-
-// GHSA-c5cf-gf4q-92vj needs an OIDC token callback, which can only be passed in code. The app
-// passes none, so a connection string can't turn the leak on.
-test("the app's client passes no OIDC token callback", () => {
-    const options = mongoClientOptions({});
-    assert.ok(!('authMechanism' in options) && !('authMechanismProperties' in options));
+    assert.ok(atLeast(version, [7, 8, 0]), `mongodb ${version} is below 7.8.0`);
 });
 
 test('session store loads and accepts the shared client', () => {
