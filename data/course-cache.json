@@ -1,8 +1,8 @@
 {
   "metadata": {
-    "generated": "2026-12-06T11:39:24.607Z",
+    "generated": "2026-12-13T17:28:45.662Z",
     "type": "course-indexed",
-    "coursesCount": 4728,
+    "coursesCount": 4746,
     "yearFilter": "Only years 2021 and after",
     "structure": "course -> professors -> semesters"
   },
@@ -5045,6 +5045,13 @@
         ],
         "Perla Guerrero": []
       }
+    },
+    "AMST628I": {
+      "courseInfo": {
+        "id": "AMST628I",
+        "name": "Seminar in American Studies; Seminar on Reparative Archives"
+      },
+      "professors": {}
     },
     "AMST628Q": {
       "courseInfo": {
@@ -30993,6 +31000,41 @@
       },
       "professors": {}
     },
+    "BDBA758D": {
+      "courseInfo": {
+        "id": "BDBA758D",
+        "name": "Special Topics; Cyber/Enterprise Risk and Resilience Modeling"
+      },
+      "professors": {}
+    },
+    "BDBA758E": {
+      "courseInfo": {
+        "id": "BDBA758E",
+        "name": "Special Topics; Data Mining and Predictive Analytics"
+      },
+      "professors": {}
+    },
+    "BDBA758F": {
+      "courseInfo": {
+        "id": "BDBA758F",
+        "name": "Special Topics; Foundations of AI"
+      },
+      "professors": {}
+    },
+    "BDBA788G": {
+      "courseInfo": {
+        "id": "BDBA788G",
+        "name": "Global Business Experience; Doing Business in Europe/North Africa"
+      },
+      "professors": {}
+    },
+    "BDBA788V": {
+      "courseInfo": {
+        "id": "BDBA788V",
+        "name": "Global Business Experience; Doing Business in Asia"
+      },
+      "professors": {}
+    },
     "BDBA808G": {
       "courseInfo": {
         "id": "BDBA808G",
@@ -31067,6 +31109,72 @@
         ]
       }
     },
+    "BDBA811": {
+      "courseInfo": {
+        "id": "BDBA811",
+        "name": "Quantitative Research Methods"
+      },
+      "professors": {
+        "Jessica Clark": [
+          {
+            "semester": "Spring",
+            "year": 2026,
+            "semesterId": "202601"
+          }
+        ]
+      }
+    },
+    "BDBA812": {
+      "courseInfo": {
+        "id": "BDBA812",
+        "name": "Research in Business II"
+      },
+      "professors": {
+        "Paulo Prochno": [
+          {
+            "semester": "Spring",
+            "year": 2026,
+            "semesterId": "202601"
+          }
+        ],
+        "Siva Viswanathan": [
+          {
+            "semester": "Spring",
+            "year": 2026,
+            "semesterId": "202601"
+          }
+        ]
+      }
+    },
+    "BDBA813": {
+      "courseInfo": {
+        "id": "BDBA813",
+        "name": "Business Research Lab"
+      },
+      "professors": {
+        "Jennifer Marr": [
+          {
+            "semester": "Spring",
+            "year": 2026,
+            "semesterId": "202601"
+          }
+        ],
+        "Mary Beth Furst": [
+          {
+            "semester": "Spring",
+            "year": 2026,
+            "semesterId": "202601"
+          }
+        ]
+      }
+    },
+    "BDBA814": {
+      "courseInfo": {
+        "id": "BDBA814",
+        "name": "Business Research Lab II"
+      },
+      "professors": {}
+    },
     "BDBA848C": {
       "courseInfo": {
         "id": "BDBA848C",
@@ -31088,6 +31196,13 @@
           }
         ]
       }
+    },
+    "BDBA848K": {
+      "courseInfo": {
+        "id": "BDBA848K",
+        "name": "Special Topics in Finance; Corporate Finance I"
+      },
+      "professors": {}
     },
     "BDBA858C": {
       "courseInfo": {
@@ -95677,6 +95792,43 @@
         ]
       }
     },
+    "DANC689T": {
+      "courseInfo": {
+        "id": "DANC689T",
+        "name": "Special Topics in Dance; Experimental Writing in Dance"
+      },
+      "professors": {
+        "Adriane Fang": [],
+        "Janet Schroeder": [
+          {
+            "semester": "Spring",
+            "year": 2022,
+            "semesterId": "202201"
+          }
+        ],
+        "Kendra Portier": [
+          {
+            "semester": "Spring",
+            "year": 2021,
+            "semesterId": "202101"
+          }
+        ],
+        "Marielis Garcia": [
+          {
+            "semester": "Spring",
+            "year": 2021,
+            "semesterId": "202101"
+          }
+        ],
+        "Sara Pearson": [
+          {
+            "semester": "Spring",
+            "year": 2025,
+            "semesterId": "202501"
+          }
+        ]
+      }
+    },
     "DANC698": {
       "courseInfo": {
         "id": "DANC698",
@@ -116612,6 +116764,31 @@
         ]
       }
     },
+    "ENAE741": {
+      "courseInfo": {
+        "id": "ENAE741",
+        "name": "Interplanetary Navigation and Guidance"
+      },
+      "professors": {
+        "Brent Barbee": [
+          {
+            "semester": "Spring",
+            "year": 2021,
+            "semesterId": "202101"
+          },
+          {
+            "semester": "Spring",
+            "year": 2023,
+            "semesterId": "202301"
+          },
+          {
+            "semester": "Spring",
+            "year": 2025,
+            "semesterId": "202501"
+          }
+        ]
+      }
+    },
     "ENAE788C": {
       "courseInfo": {
         "id": "ENAE788C",
@@ -123808,6 +123985,21 @@
             "semester": "Spring",
             "year": 2026,
             "semesterId": "202601"
+          }
+        ]
+      }
+    },
+    "ENEE408U": {
+      "courseInfo": {
+        "id": "ENEE408U",
+        "name": "Capstone Design Project; Unmanned Air Vehicle (Drone) Systems Design Challenge"
+      },
+      "professors": {
+        "Danilo Romero": [
+          {
+            "semester": "Spring",
+            "year": 2025,
+            "semesterId": "202501"
           }
         ]
       }
@@ -187257,6 +187449,13 @@
       },
       "professors": {}
     },
+    "HGLO295": {
+      "courseInfo": {
+        "id": "HGLO295",
+        "name": "Cross Cultural Communication in the Global Workplace"
+      },
+      "professors": {}
+    },
     "HGLO298": {
       "courseInfo": {
         "id": "HGLO298",
@@ -228481,6 +228680,13 @@
         ]
       }
     },
+    "KNES322": {
+      "courseInfo": {
+        "id": "KNES322",
+        "name": "The Gamblification of Sport: Is Sports Gambling in the Public Interest?"
+      },
+      "professors": {}
+    },
     "KNES332": {
       "courseInfo": {
         "id": "KNES332",
@@ -263813,6 +264019,13 @@
         "Nathaniel Kaine": []
       }
     },
+    "NEUR123": {
+      "courseInfo": {
+        "id": "NEUR123",
+        "name": "Neuroscience Student Ambassador Program"
+      },
+      "professors": {}
+    },
     "NEUR200": {
       "courseInfo": {
         "id": "NEUR200",
@@ -294833,6 +295046,84 @@
         "name": "Data Science and the AI Transition"
       },
       "professors": {}
+    },
+    "SOCY424": {
+      "courseInfo": {
+        "id": "SOCY424",
+        "name": "Sociology of Race Relations"
+      },
+      "professors": {
+        "Angelica Loblack": [
+          {
+            "semester": "Unknown",
+            "year": 2023,
+            "semesterId": "202312"
+          },
+          {
+            "semester": "Unknown",
+            "year": 2024,
+            "semesterId": "202412"
+          }
+        ],
+        "Dalton Lackey": [
+          {
+            "semester": "Unknown",
+            "year": 2025,
+            "semesterId": "202512"
+          }
+        ],
+        "Dawn Dow": [
+          {
+            "semester": "Spring",
+            "year": 2021,
+            "semesterId": "202101"
+          },
+          {
+            "semester": "Spring",
+            "year": 2022,
+            "semesterId": "202201"
+          },
+          {
+            "semester": "Spring",
+            "year": 2025,
+            "semesterId": "202501"
+          },
+          {
+            "semester": "Fall",
+            "year": 2026,
+            "semesterId": "202608"
+          }
+        ],
+        "Kris Marsh": [],
+        "Simone Durham": [],
+        "Wayne Santoro": [
+          {
+            "semester": "Fall",
+            "year": 2022,
+            "semesterId": "202208"
+          },
+          {
+            "semester": "Fall",
+            "year": 2023,
+            "semesterId": "202308"
+          },
+          {
+            "semester": "Spring",
+            "year": 2024,
+            "semesterId": "202401"
+          },
+          {
+            "semester": "Fall",
+            "year": 2024,
+            "semesterId": "202408"
+          },
+          {
+            "semester": "Fall",
+            "year": 2025,
+            "semesterId": "202508"
+          }
+        ]
+      }
     },
     "SOCY427": {
       "courseInfo": {
