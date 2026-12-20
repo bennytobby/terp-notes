@@ -1,6 +1,6 @@
 {
   "metadata": {
-    "generated": "2026-12-13T17:28:45.662Z",
+    "generated": "2026-12-20T09:10:25.305Z",
     "type": "semester-year-lookup",
     "yearFilter": "Only years 2021 and after",
     "structure": "semesters and years available"
@@ -12,6 +12,7 @@
     "Unknown"
   ],
   "years": [
+    2027,
     2026,
     2025,
     2024,
@@ -20,6 +21,11 @@
     2021
   ],
   "semesterYearCombinations": [
+    {
+      "semester": "Spring",
+      "year": 2027,
+      "semesterId": "202701"
+    },
     {
       "semester": "Spring",
       "year": 2026,
@@ -34,6 +40,11 @@
       "semester": "Fall",
       "year": 2026,
       "semesterId": "202608"
+    },
+    {
+      "semester": "Unknown",
+      "year": 2026,
+      "semesterId": "202612"
     },
     {
       "semester": "Spring",
