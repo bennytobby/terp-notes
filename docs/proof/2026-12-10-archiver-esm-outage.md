@@ -38,3 +38,23 @@ in CI.
 A Vercel deployment built from this change passed the smoke checks and was
 promoted to terp-notes.org on Dec 10. Checked again before committing:
 `/`, `/login`, `/register` and `/health` all return 200.
+
+## Dec 19: down again
+
+The Dec 10 fix (PR #32) never merged: its CI failed while installing
+Playwright's browser (`apt` exit code 100), before any test ran. #30 and #35
+then merged and production redeployed from `main`, which still had the
+top-level `require('archiver')`. From then on, every request returned
+`FUNCTION_INVOCATION_FAILED` again, and the scheduled Live check failed every run.
+
+This branch merges #32 into `main` at c9a8acb. Same check, Node 26 with
+`--no-experimental-require-module` and the e2e test settings (MongoDB
+pointed at a closed port):
+
+| Server | Result |
+| --- | --- |
+| `main` at c9a8acb | exits 1: `ERR_REQUIRE_ESM ... archiver/index.js` |
+| this branch | `Terp Notes Server running on port 3917`, still up after 10 s |
+
+`npm run test:unit`: 66 passed. The full browser suite needs MongoDB and S3,
+so it runs in CI on the PR.
